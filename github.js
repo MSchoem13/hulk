@@ -5,7 +5,7 @@ export class SyncError extends Error { constructor(kind) { super(kind); this.kin
 
 export function github({ token, owner, repo }) {
   const base = `${API}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
-  let sha = null;
+  let sha = null, handed = null, seen = null;
   async function call(path, init = {}, accept = 'application/vnd.github+json') {
     const stop = new AbortController(), t = setTimeout(() => stop.abort(), 20000);
     try {
@@ -24,13 +24,19 @@ export function github({ token, owner, repo }) {
         sha = null; return null;
       }
       if (!r.ok) throw new SyncError('offline');
-      const list = await r.json(), f = Array.isArray(list) ? list.find(x => x.name === FILE) : null;
+      const list = await r.json(), f = Array.isArray(list) ? list.find(x => x.name === FILE) : null; handed = Array.isArray(list) ? list.find(x => x.name === 'import.json') : null;
       if (!f) { sha = null; return null; }
       if (f.sha === sha) return undefined;
       const b = await call(`/git/blobs/${f.sha}`, {}, 'application/vnd.github.raw+json');
       if (!b.ok) throw new SyncError('offline');
       let doc; try { doc = JSON.parse(await b.text()); } catch { throw new SyncError('damaged'); }
       sha = f.sha; return doc;
+    },
+    /** Food handed over in a second file, once per launch, or null. Kept apart so an older version of the app can't overwrite it. */
+    async handover() {
+      if (!handed || handed.sha === seen) return null;
+      const b = await call(`/git/blobs/${handed.sha}`, {}, 'application/vnd.github.raw+json'); if (!b.ok) return null;
+      seen = handed.sha; try { return JSON.parse(await b.text()); } catch { return null; }
     },
     /** Save, unless another device saved first: then answers false, and the caller reads and merges again. */
     async write(doc, message) {

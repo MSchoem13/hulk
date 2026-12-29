@@ -104,3 +104,14 @@ svg.ic{fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;strok
 body::after{inset:auto 0 0;height:150px;z-index:3;background:linear-gradient(transparent,var(--bg) 88%);opacity:.8}
 [data-a=miss][aria-pressed=true]{background:light-dark(#b3261e,#ff6961);color:light-dark(#fff,#2b0503)}
 #tabs:empty{display:none}
+a{color:var(--tint);font-weight:600}
+.solo{border-radius:24px;flex:none}.solo button{background:none;height:48px;min-width:50px;padding:0 13px}.solo svg{width:22px;height:22px}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.meter.food{grid-template-columns:62px minmax(0,1fr) 104px}
+button.plain{background:none;color:var(--tint);margin:-10px -10px 0 0;flex:none}
+.meal{display:flex;width:100%;align-items:center;justify-content:space-between;gap:12px;text-align:left;padding:11px 12px 11px 16px;margin-top:8px;border-radius:20px;line-height:1.25}
+.meal>span{flex:1;overflow-wrap:anywhere}.meal b{display:block;font-size:17px;font-weight:600}.meal small{display:block;color:var(--mute);font-size:14px;font-weight:400;margin-top:2px}
+.meal i{flex:none;min-width:44px;height:36px;border-radius:18px;display:grid;place-items:center;font:600 17px/1 var(--num);background:var(--fill2);color:var(--tint);padding:0 8px}.meal i.n{background:var(--solid);color:var(--on)}
+.meal.still{display:block;border-top:.5px solid var(--line);border-radius:0;padding:12px 0;margin:0}
+.ate{border-top:.5px solid var(--line)}.ate:first-of-type{margin-top:8px;border-top:0}.line{display:flex;width:100%;justify-content:space-between;align-items:center;gap:12px;background:none;border-radius:0;padding:6px 0;text-align:left}.line>span{overflow-wrap:anywhere}.line b{font:600 18px/1.35 var(--num);color:var(--tint)}.ate .q{margin-bottom:10px}
+.parts{display:grid;grid-template-columns:minmax(0,1fr) 84px 48px;gap:8px;align-items:center;margin-top:10px}.parts label{color:var(--ink);font-size:16px}.parts input{text-align:center;font:600 18px/1 var(--num);padding:0}.parts span{color:var(--mute);font-size:14px;overflow-wrap:anywhere}.q .parts input{background:light-dark(rgba(255,255,255,.8),rgba(255,255,255,.14))}.q .why{color:var(--ink)}

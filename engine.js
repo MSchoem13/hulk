@@ -334,3 +334,27 @@ export function mergeSession(a, b) {
 export const removeSet = (s, set, at) => { s.sets = s.sets.filter(x => x !== set); s.gone = { ...s.gone, [setKey(set)]: at }; };
 /** The newer of two whole documents; `a` on a tie. */
 export const newer = (a, b) => !a || !b ? a ?? b : (b.at ?? 0) > (a.at ?? 0) ? b : a;
+
+/* ---------- Food ---------- */
+/** Merge two copies of a food document entry by entry. Removed entries stay behind marked `gone`, so they can't come back. */
+export function mergeFood(a, b) {
+  if (!a || !b) return a ?? b;
+  const [hi, lo] = (b.at ?? 0) > (a.at ?? 0) ? [b, a] : [a, b], items = { ...lo.items };
+  for (const [k, v] of Object.entries(hi.items ?? {})) items[k] = newer(v, items[k]);
+  const targets = newer(hi.targets, lo.targets);
+  return { ...lo, ...hi, items, ...(targets ? { targets } : {}) };
+}
+export const MACROS = ['kcal', 'protein', 'carbs', 'fat'];
+export const macroKcal = f => (f.protein ?? 0) * 4 + (f.carbs ?? 0) * 4 + (f.fat ?? 0) * 9;
+export const eaten = day => Object.entries(day?.items ?? {}).map(([id, v]) => ({ id, ...v })).filter(v => !v.gone).sort((a, b) => a.made - b.made || a.id.localeCompare(b.id));
+/** What a day adds up to. Each entry holds one portion's numbers and `n`, how many portions. */
+export const dayTotal = day => Object.fromEntries(MACROS.map(m => [m, eaten(day).reduce((t, v) => t + (v[m] ?? 0) * (v.n ?? 1), 0)]));
+const r1 = v => Math.round(v * 10) / 10;
+/** What a meal's ingredients add up to. Each part holds numbers per gram, ml or piece and `q`, its amount; `amounts` can stand in for those. */
+export const partsTotal = (parts, amounts = {}) => Object.fromEntries(MACROS.map(m => { const t = Object.entries(parts).reduce((a, [k, p]) => a + (p[m] ?? 0) * (amounts[k] ?? p.q), 0); return [m, m === 'kcal' ? Math.round(t) : r1(t)]; }));
+/** Average intake per logged day for each Monday week, leaving out `skip` (today, which isn't finished) and days under half of `target`, which were only partly logged. */
+export function intake(food, skip, target = 0) {
+  const by = new Map();
+  for (const f of Object.values(food)) if (f.date !== skip && eaten(f).length && dayTotal(f).kcal >= (target ?? 0) / 2) { const d = toDay(f.date), wk = d - ((d + 3) % 7); (by.get(wk) ?? by.set(wk, []).get(wk)).push(dayTotal(f)); }
+  return [...by].sort((a, b) => a[0] - b[0]).map(([d, v]) => ({ d, start: fromDay(d), n: v.length, ...Object.fromEntries(MACROS.map(m => [m, v.reduce((t, x) => t + x[m], 0) / v.length])) }));
+}

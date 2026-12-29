@@ -12,10 +12,11 @@ const DAYNAMES = E.DAYS.map(d => d[0]), OFF = Object.fromEntries(E.DAYS);
 /* ---------- Storage: this device first, then the shared database ----------
    Nothing logged is ever deleted because another copy lacks it. Copies are merged set by set. */
 const KEY = 'hulk.v1';
-let D = { plan: null, gaps: null, sessions: {}, checkins: {}, dirty: {}, draft: {}, ui: null };
+let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, food: {}, dirty: {}, draft: {}, ui: null };
 try { D = { ...D, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch {}
 let db = null, sync = 'Connecting…', localOk = true, saveT, flushing = false, retry = 2000, ended = false;
 let downloads = null;
+const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition'];
 const heard = {}; // collections whose stored copy has been read: nothing is uploaded before that
 function saveLocal() { clearTimeout(saveT); saveT = null; if (D.plan) D.ui = { tab: UI.tab, week: UI.week, day: UI.day, open: UI.open, restEnd: UI.restEnd, rang: UI.rang, on: today() }; try { localStorage.setItem(KEY, JSON.stringify(D)); localOk = true; } catch { localOk = false; } }
 const saveSoon = () => { saveT ??= setTimeout(saveLocal, 250); };
@@ -23,13 +24,14 @@ addEventListener('pagehide', saveLocal);
 document.addEventListener('visibilitychange', () => {
   if (document.hidden) { saveLocal(); if (HOME && Object.keys(D.dirty).length) flush(); return; }
   retry = 2000; flush(); drawRest();
-  if (UI.on !== today()) { UI.on = today(); if (!D.sessions[sid()]?.sets.length || D.sessions[sid()].done) { goToday(); soft(); } }
+  if (UI.on !== today()) { UI.on = today(); UI.foodDate = null; if (UI.tab === 'food') soft(); if (!D.sessions[sid()]?.sets.length || D.sessions[sid()].done) { goToday(); soft(); } }
 });
 /* Home Screen version: no Claude around the page, so the shared copy lives in a private GitHub repository. */
 const HOME = 'home' in document.documentElement.dataset, KEYNAME = 'hulk.key', DATA_REPO = 'hulk-data';
 const owner = () => location.hostname.split('.')[0];
-let gh = null, ghState = '';
-const allPaths = () => [...(D.plan ? ['settings/plan'] : []), ...(D.gaps ? ['settings/gaps'] : []), ...['sessions', 'checkins'].flatMap(c => Object.keys(D[c]).map(id => `${c}/${id}`))];
+let gh = null, ghState = '', others = {}; // others: parts of the stored file this version doesn't know, kept as they are
+const allPaths = () => [...SINGLES.filter(k => D[k]).map(k => `settings/${k}`), ...COLLS.flatMap(c => Object.keys(D[c]).map(id => `${c}/${id}`))];
+const copyAll = () => Object.fromEntries([...SINGLES, ...COLLS].filter(k => D[k]).map(k => [k, D[k]]));
 async function ghSync() {
   if (!gh || flushing) return;
   flushing = true; clearTimeout(put.t);
@@ -40,14 +42,17 @@ async function ghSync() {
       else if (far) {
         if (!far.plan?.blocks || !far.sessions) throw Object.assign(new Error(), { kind: 'damaged' });
         const seen = new Set(), take = (p, v) => { if (v) { seen.add(p); changed = absorb(p, v) || changed; } };
-        take('settings/plan', far.plan); take('settings/gaps', far.gaps);
-        for (const c of ['sessions', 'checkins']) for (const [id, v] of Object.entries(far[c] ?? {})) take(`${c}/${id}`, v);
+        for (const k of SINGLES) take(`settings/${k}`, far[k]);
+        others = Object.fromEntries(Object.entries(far).filter(([k]) => ![...SINGLES, ...COLLS].includes(k)));
+        for (const c of COLLS) for (const [id, v] of Object.entries(far[c] ?? {})) take(`${c}/${id}`, v);
         for (const p of allPaths()) if (!seen.has(p)) D.dirty[p] ??= 1;
       }
+      const more = D.plan ? await gh.handover() : null, bring = (p, v) => { if (v && absorb(p, v, false)) { D.dirty[p] = (D.dirty[p] ?? 0) + 1; changed = true; } };
+      if (more) { bring('settings/nutrition', more.nutrition); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
       if (changed) { saveLocal(); soft(); }
       const sent = { ...D.dirty };
       if (!Object.keys(sent).length || !D.plan) break;
-      if (await gh.write({ app: 'hulk', plan: D.plan, gaps: D.gaps, sessions: D.sessions, checkins: D.checkins }, `Update ${Object.keys(sent).slice(0, 3).join(', ')}`)) { for (const p of Object.keys(sent)) if (D.dirty[p] === sent[p]) delete D.dirty[p]; break; }
+      if (await gh.write({ ...others, app: 'hulk', ...copyAll() }, `Update ${Object.keys(sent).slice(0, 3).join(', ')}`)) { for (const p of Object.keys(sent)) if (D.dirty[p] === sent[p]) delete D.dirty[p]; break; }
     }
     ghState = 'ok'; retry = 2000;
   } catch (e) { ghState = e.kind ?? 'offline'; retry = Math.min(retry * 2, 120000); }
@@ -88,8 +93,9 @@ function setSync() {
 /** Bring in another copy of a document. Returns true if anything on screen may change. */
 function absorb(path, theirs, toUpload = true) {
   const mine = read(path), c = path.split('/')[0];
-  if (!theirs || (c === 'sessions' && !Array.isArray(theirs.sets))) return false;
-  const out = !mine ? theirs : c === 'sessions' ? (D.dirty[path] ? E.mergeSession(mine, theirs) : E.mergeSession(theirs, mine)) : D.dirty[path] ? E.newer(mine, theirs) : E.newer(theirs, mine);
+  const byItem = c === 'food' || path === 'settings/nutrition';
+  if (!theirs || (c === 'sessions' && !Array.isArray(theirs.sets)) || (byItem && typeof theirs.items !== 'object')) return false;
+  const out = !mine ? theirs : byItem ? E.mergeFood(theirs, mine) : c === 'sessions' ? (D.dirty[path] ? E.mergeSession(mine, theirs) : E.mergeSession(theirs, mine)) : D.dirty[path] ? E.newer(mine, theirs) : E.newer(theirs, mine);
   const text = E.stable(out), changed = !mine || text !== E.stable(mine);
   if (changed) write(path, structuredClone(out));
   if (toUpload && text !== E.stable(theirs) && !D.dirty[path]) dirty(path);
@@ -98,7 +104,7 @@ function absorb(path, theirs, toUpload = true) {
 function receive(coll) {
   return snap => {
     let changed = false; const seen = new Set();
-    for (const d of snap.docs) if (coll !== 'settings' || d.id === 'plan' || d.id === 'gaps') { seen.add(d.id); changed = absorb(`${coll}/${d.id}`, d.data(), !snap.metadata.fromCache) || changed; }
+    for (const d of snap.docs) if (coll !== 'settings' || SINGLES.includes(d.id)) { seen.add(d.id); changed = absorb(`${coll}/${d.id}`, d.data(), !snap.metadata.fromCache) || changed; }
     if (!snap.metadata.fromCache) {
       heard[coll] = true;
       if (coll !== 'settings') for (const id of Object.keys(D[coll])) if (!seen.has(id) && !D.dirty[`${coll}/${id}`]) dirty(`${coll}/${id}`);
@@ -112,8 +118,8 @@ addEventListener('storage', e => {
   if (e.key !== KEY || !e.newValue) return;
   try {
     const o = JSON.parse(e.newValue); let changed = false;
-    if (o.plan) changed = absorb('settings/plan', o.plan, false);
-    for (const c of ['sessions', 'checkins']) for (const id of Object.keys(o[c] ?? {})) changed = absorb(`${c}/${id}`, o[c][id], false) || changed;
+    for (const k of ['plan', 'nutrition']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
+    for (const c of COLLS) for (const id of Object.keys(o[c] ?? {})) changed = absorb(`${c}/${id}`, o[c][id], false) || changed;
     for (const k of Object.keys(o.dirty ?? {})) if (!D.dirty[k]) dirty(k);
     if (changed) soft();
   } catch {}
@@ -142,11 +148,11 @@ async function connect() {
   try { db = await (window.claude?.use('db') ?? null); } catch { db = null; }
   setSync();
   if (!db) { clearTimeout(slow); if (!D.plan) $('#main').innerHTML = '<p class="empty">Your training log isn’t available here. Open this page signed in to the account that owns it, or load a backup in the box below.</p>' + restoreBox(); return; }
-  for (const c of ['settings', 'sessions', 'checkins']) listen(c);
+  for (const c of ['settings', ...COLLS]) listen(c);
 }
 
 /* ---------- State helpers ---------- */
-const UI = { tab: 'train', week: null, day: null, lift: 'bench_press', volWeek: null, tplBlock: null, tplDay: 'Push', scope: 'this', ciDate: null, form: {}, on: null };
+const UI = { tab: 'train', week: null, day: null, lift: 'bench_press', volWeek: null, foodDate: null, tplBlock: null, tplDay: 'Push', scope: 'this', ciDate: null, form: {}, on: null };
 const ex = id => D.plan.exercises[id] ?? { id, name: id, muscles: [], inc: 2.5, load: 'machine', tier: 'accessory' };
 const weeks = () => E.weeksOf(D.plan), weekOf = id => weeks().find(w => w.id === id);
 const sid = () => `${UI.week}-${UI.day}`;
@@ -170,6 +176,7 @@ const setText = s => `${kg(s.w) || '?'}×${s.reps}${s.unit === 'm' ? 'm' : ''}${
 const btn = (a, text, o = {}) => `<button data-a="${a}"${Object.entries(o).map(([k, v]) => v === undefined ? '' : ` ${k}="${esc(v)}"`).join('')}>${text}</button>`;
 const ICONS = { left: 'M14.5 5l-7 7 7 7', right: 'M9.5 5l7 7-7 7', check: 'M5.5 12.5l4.3 4.3L18.5 7.5', dots: 'M5 12h.01M12 12h.01M19 12h.01',
   train: 'M2.5 12h2M19.5 12h2M8 12h8M6.2 7.5v9M17.8 7.5v9M4.5 9.5v5M19.5 9.5v5M8 6v12M16 6v12', progress: 'M4 19.5h16M6 16l4-5 3.5 3L19 6.5M19 6.5h-4M19 6.5v4',
+  food: 'M7.5 3.5v17M4.5 3.5v4.5a3 3 0 006 0V3.5M17 20.5v-7M17 13.5h-2.8V8c0-2.6 1.2-4.2 2.8-4.5z',
   plan: 'M5.5 5.5h13a2 2 0 012 2v11a2 2 0 01-2 2h-13a2 2 0 01-2-2v-11a2 2 0 012-2zM3.5 10h17M8 3.5v3.5M16 3.5v3.5M8 14h3', body: 'M12 20s-7.5-4.6-7.5-10.2A4.1 4.1 0 0112 7.6a4.1 4.1 0 017.5 2.2C19.5 15.4 12 20 12 20z',
   export: 'M12 14.5V3.5M8 7l4-3.8L16 7M7.5 10.5H6a1.5 1.5 0 00-1.5 1.5v7A1.5 1.5 0 006 20.5h12a1.5 1.5 0 001.5-1.5v-7a1.5 1.5 0 00-1.5-1.5h-1.5' };
 const icon = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true"${n === 'dots' ? ' style="stroke-width:3.4"' : ''}><path d="${ICONS[n]}"/></svg>`;
@@ -260,7 +267,7 @@ function testCard(i, own) {
 function trainHead() {
   const w = weekOf(UI.week), date = E.fromDay(E.toDay(w.start) + OFF[UI.day]), t = today();
   const { done, all } = view.prog, C = 2 * Math.PI * 34, part = all ? Math.min(1, done / all) : 0;
-  return `<div class="bar"><div class="glass">${btn('week', icon('left'), { 'data-v': -1, 'aria-label': 'Previous week' })}${btn('week', icon('right'), { 'data-v': 1, 'aria-label': 'Next week' })}</div><div class="glass">${btn('today', 'Today')}</div></div>
+  return `<div class="bar"><div class="glass">${btn('week', icon('left'), { 'data-v': -1, 'aria-label': 'Previous week' })}${btn('week', icon('right'), { 'data-v': 1, 'aria-label': 'Next week' })}</div><div class="glass">${btn('today', 'Today')}${exportBtn()}</div></div>
     <div class="top"><div class="now"><div><p class="eyebrow">${esc(w.label)}, ${date === t ? 'today' : nice(date)}</p><h1>${UI.day}</h1><p id="syncnow">${sync}</p></div>
     ${all ? `<div class="ring" role="img" aria-label="${done} of ${all} sets done"><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="34"/>${part ? `<circle cx="38" cy="38" r="34" stroke-dasharray="${C * part} ${C}"/>` : ''}</svg><span>${done}/${all}</span></div>` : ''}</div>
     <div class="days">${E.DAYS.map(([d, o]) => btn('day', `${d}<small>${D.sessions[`${w.id}-${d}`]?.done ? '<span class="ok">✓</span> ' : ''}${nice(E.fromDay(E.toDay(w.start) + o), { day: 'numeric', month: 'short' })}</small>`, { 'data-v': d, 'aria-current': d === UI.day })).join('')}</div></div>`;
@@ -361,14 +368,81 @@ function planView() {
       <div class="row" style="margin:8px 0"><label>Load<select id="nx-load">${opts([['machine', 'Machine or cable'], ['barbell', 'Barbell'], ['dumbbell_each', 'Dumbbells, per hand'], ['bodyweight_plus', 'Bodyweight plus']])}</select></label><label>Smallest jump in kg<input id="nx-inc" data-form inputmode="decimal" value="${esc(field('nx-inc', 2.5))}"></label></div>${btn('nxadd', 'Add to library')}</section>`;
 }
 
+/* ---------- Food ---------- */
+const whole = v => known(v) ? Math.round(v).toLocaleString('en-GB') : 'none set', exportBtn = () => btn('tab', icon('export'), { 'data-v': 'export', 'aria-label': 'Export and backup' });
+const newId = () => `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 7)}`;
+const nutrition = () => D.nutrition ??= { items: {} };
+const targets = () => ({ kcal: D.plan.kcal, protein: D.plan.protein, since: D.plan.kcalAt, ...D.nutrition?.targets });
+function setTargets(o) { const { at, ...t } = targets(); nutrition().targets = { ...t, ...o, at: now() }; put('settings/nutrition'); }
+const meals = () => E.eaten(D.nutrition), foodDate = () => UI.foodDate ?? today(), eatenOn = d => E.eaten(D.food[d]);
+function addFood(date, v, x = 0) { const f = D.food[date] ??= { date, items: {} }; f.items[newId()] = { ...v, made: now() + x, at: now() }; put(`food/${date}`); }
+/* Ingredient amounts: shown as inputs, added up as they are typed. */
+const PER = { g: 'g', ml: 'ml' }, unitText = p => PER[p.unit] ?? p.unit ?? '';
+const partsBox = (parts, q = {}) => `<div class="parts">${Object.entries(parts).map(([k, p]) => `<label for="p-${esc(k)}">${esc(p.name)}</label><input id="p-${esc(k)}" data-form data-part="${esc(k)}" inputmode="decimal" autocomplete="off" value="${esc(field(`p-${k}`, fmt(q[k] ?? p.q)))}"><span>${esc(unitText(p))}</span>`).join('')}</div><p class="why" id="ptotal" role="status" style="margin-top:10px">${partsText(E.partsTotal(parts, { ...q, ...typedParts() }))}</p>`;
+const partsText = t => `${whole(t.kcal)} kcal, ${fmt(t.protein)} g protein, ${fmt(t.carbs)} g carbs, ${fmt(t.fat)} g fat`;
+const typedParts = () => Object.fromEntries(Object.entries(UI.form).filter(([k, v]) => k.startsWith('p-') && num(v) !== null).map(([k, v]) => [k.slice(2), num(v)]));
+function readParts() {
+  const out = {}; for (const e of document.querySelectorAll('[data-part]')) { const v = num(e.value); if (v === null || v > 5000) { e.focus(); $('#ptotal').textContent = 'Enter an amount, or 0 to leave it out.'; return null; } out[e.dataset.part] = v; }
+  return out;
+}
+const clearParts = () => { for (const k of Object.keys(UI.form)) if (k.startsWith('p-')) delete UI.form[k]; };
+function clearFood() { UI.meal = null; UI.foodMsg = null; clearParts(); for (const k of ['name', ...E.MACROS]) delete UI.form[`f-${k}`]; }
+function readFood() {
+  const bad = (k, t) => { document.getElementById(`f-${k}`).focus(); $('#foodmsg').textContent = t; return null; }, v = { name: $('#f-name').value.trim() };
+  if (!v.name) return bad('name', 'Give it a name.');
+  const parts = UI.meal && nutrition().items[UI.meal].parts;
+  if (parts) { const q = readParts(); return q && { ...v, parts: Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, { ...p, q: q[k] }])), ...E.partsTotal(parts, q) }; }
+  for (const k of E.MACROS) { const raw = document.getElementById(`f-${k}`).value.trim(), n = num(raw); if (raw && n === null) return bad(k, 'Enter a number.'); if (n > (k === 'kcal' ? 10000 : 1000)) return bad(k, 'That looks too high. Check the number.'); v[k] = n; }
+  if (v.kcal === null) { if (!E.MACROS.some(k => v[k])) return bad('kcal', 'Enter the calories, or the protein, carbs and fat.'); v.kcal = Math.round(E.macroKcal(v)); }
+  return v;
+}
+/** The 200 kcal nudge, worked out from weigh-ins since the target last changed. */
+function adjust() {
+  const t = targets(), { kcal } = E.bodyweight(Object.values(D.checkins).filter(x => !x.gone && (!t.since || x.date >= t.since)).sort((a, b) => a.date.localeCompare(b.date)));
+  if (!kcal || !t.kcal) return '';
+  const cut = E.toDay(today()) - 28, ws = E.intake(D.food, today(), targets().kcal).filter(w => w.d >= cut), days = ws.reduce((a, w) => a + w.n, 0), avg = days ? ws.reduce((a, w) => a + w.kcal * w.n, 0) / days : null, off = days > 6 ? avg - t.kcal : 0;
+  return `<p class="ask" style="margin:10px 0">${kcal < 0 ? 'Gaining too fast' : 'Gaining too slowly'} for 3 weeks. ${kcal < 0 ? 'Cut' : 'Add'} about 200 kcal${kcal < 0 ? '' : ', such as 55 g more dry rice'}.</p>${(kcal > 0 && off < -200) || (kcal < 0 && off > 200) ? `<p class="why" style="margin:0 0 10px">Your logged days average ${whole(avg)} kcal, so try hitting your ${whole(t.kcal)} target before changing it.</p>` : ''}${btn('kcal', `Set target to ${whole(t.kcal + kcal)} kcal`, { 'data-v': kcal })}`;
+}
+const portion = n => ({ 0.5: '½', 1: '1', 1.5: '1½', 2: '2', 3: '3' })[n] ?? fmt(n), grams = v => known(v) ? Math.round(v) : '?';
+function foodHead() {
+  const d = foodDate(), t = targets().kcal, k = E.dayTotal(D.food[d]).kcal, C = 2 * Math.PI * 34, part = t ? Math.min(1, k / t) : 0;
+  return `<div class="bar"><div class="glass">${btn('foodday', icon('left'), { 'data-v': -1, 'aria-label': 'Previous day' })}${btn('foodday', icon('right'), { 'data-v': 1, 'aria-label': 'Next day', disabled: d >= today() ? '' : undefined })}</div><div class="glass">${btn('foodtoday', 'Today')}${exportBtn()}</div></div>
+    <div class="top"><div class="now"><div><p class="eyebrow">${d === today() ? `Today, ${nice(d)}` : nice(d)}</p><h1>Food</h1><p id="syncnow">${sync}</p></div>
+    ${t ? `<div class="ring" role="img" aria-label="${Math.round(k / t * 100)}% of your calories"><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="34"/>${part ? `<circle cx="38" cy="38" r="34" stroke-dasharray="${C * part} ${C}"/>` : ''}</svg><span>${Math.round(k / t * 100)}%</span></div>` : ''}</div></div>`;
+}
+function foodView() {
+  const d = foodDate(), T = targets(), sum = E.dayTotal(D.food[d]), list = eatenOn(d), ms = meals(), a = { 'data-d': d }, left = known(T.kcal) ? T.kcal - sum.kcal : null;
+  const before = Object.values(D.food).filter(f => f.date < d && E.eaten(f).length).map(f => f.date).sort().at(-1), parts = E.macroKcal(T), full = [T.protein, T.carbs, T.fat].every(known), gap = parts - T.kcal, clash = full && T.kcal && Math.abs(gap) > T.kcal * .03;
+  const iw = E.intake(D.food, today(), targets().kcal), bw = E.bodyweight(Object.values(D.checkins).filter(x => !x.gone)).weeks, wk = [...new Set([...iw, ...bw].map(w => w.d))].sort((x, y) => y - x).slice(0, 8);
+  const inputs = [['kcal', 'Calories'], ['protein', 'Protein in g'], ['carbs', 'Carbs in g'], ['fat', 'Fat in g']], had = id => list.filter(v => v.meal === id).reduce((n, v) => n + v.n, 0);
+  return `<section class="card"><p class="big">${whole(sum.kcal)}</p><p class="why">${left === null ? 'kcal eaten' : `of ${whole(T.kcal)} kcal, ${left >= 0 ? `${whole(left)} to go` : `${whole(-left)} over`}`}</p>
+      ${[['protein', 'Protein'], ['carbs', 'Carbs'], ['fat', 'Fat']].map(([k, n]) => `<div class="meter food"><span>${n}</span><span><i style="width:${T[k] ? Math.min(100, sum[k] / T[k] * 100) : 0}%"></i></span><span>${Math.round(sum[k])}${T[k] ? ` / ${fmt(T[k])}` : ''} g</span></div>`).join('')}
+      ${clash ? `<p class="ask" style="margin-top:12px">Your targets don’t add up. The protein, carbs and fat come to ${whole(parts)} kcal, ${whole(Math.abs(gap))} ${gap < 0 ? 'under' : 'over'} your calorie target.</p>` : !full ? '<p class="why" style="margin-top:12px">Some targets aren’t set yet.</p>' : ''}
+      <div class="chips">${btn('edittargets', UI.editTargets ? 'Done' : 'Edit targets', { 'aria-expanded': !!UI.editTargets })}</div>
+      ${UI.editTargets ? `<div class="panel"><div class="two">${inputs.map(([k, n]) => `<label>${n}<input id="t-${k}" data-c="target" data-k="${k}" inputmode="decimal" autocomplete="off" value="${known(T[k]) ? fmt(T[k]) : ''}"></label>`).join('')}</div><p class="why">Protein and carbs count 4 kcal a gram, fat counts 9.</p></div>` : ''}</section>
+    <section class="card"><div class="head2"><h3>Your meals</h3>${ms.length ? btn('editmeals', UI.editMeals ? 'Done' : 'Edit', { class: 'plain' }) : ''}</div>
+      ${!list.length && before && !UI.editMeals ? `<div class="chips" style="margin-bottom:12px">${btn('again', `Log the same as ${before === E.fromDay(E.toDay(d) - 1) ? (d === today() ? 'yesterday' : 'the day before') : nice(before)}`, { ...a, 'data-v': before })}</div>` : ''}
+      ${UI.foodMsg ? `<p class="why" role="status">${esc(UI.foodMsg)}</p>` : ''}
+      ${ms.length ? ms.map(m => { const n = had(m.id), info = `<span><b>${esc(m.name)}</b><small>${whole(m.kcal)} kcal, ${grams(m.protein)} g protein</small></span>`; return UI.editMeals ? `<div class="meal still">${info}<div class="chips">${btn('mealedit', 'Edit', { 'data-k': m.id })}${btn('mealdel', UI.sure === m.id ? 'Tap again to remove' : 'Remove', { 'data-k': m.id })}</div></div>`
+        : btn('eat', `${info}<i class="${n ? 'n' : 'plus'}">${n ? `×${portion(n)}` : '+'}</i>`, { ...a, 'data-k': m.id, class: 'meal', 'aria-label': `Log ${m.name}${n ? `, logged ${fmt(n)} so far` : ''}` }); }).join('') : '<p class="why">Save each regular meal once below, then log it here with one tap.</p>'}</section>
+    ${list.length ? `<section class="card"><h3>${d === today() ? 'Eaten today' : 'Eaten'}</h3>${list.map(v => `<div class="ate">${btn('entry', `<span>${esc(v.name)}${v.n === 1 ? '' : ` <span class="badge">×${portion(v.n)}</span>`}</span><b>${whole((v.kcal ?? 0) * v.n)}</b>`, { 'data-k': v.id, class: 'line', 'aria-expanded': UI.entry === v.id })}${UI.entry === v.id ? `<div class="q"><p>How many portions?</p><div class="chips">${[.5, 1, 1.5, 2, 3].map(n => btn('portion', portion(n), { ...a, 'data-k': v.id, 'data-v': n, 'aria-pressed': v.n === n })).join('')}</div>${v.q && D.nutrition?.items[v.meal]?.parts ? `<p style="margin-top:12px">Amounts in one portion</p>${partsBox(D.nutrition.items[v.meal].parts, v.q)}` : ''}<div class="chips">${v.q && D.nutrition?.items[v.meal]?.parts ? btn('amounts', 'Save amounts', { ...a, 'data-k': v.id }) : ''}${btn('uneat', 'Remove', { ...a, 'data-k': v.id })}</div></div>` : ''}</div>`).join('')}</section>` : ''}
+    <section class="card"><h3>${UI.meal ? 'Change this meal' : ms.length ? 'Something else' : 'Add a meal'}</h3><label style="margin-top:8px">Name<input id="f-name" data-form autocomplete="off" value="${esc(field('f-name'))}"></label>
+      ${UI.meal && D.nutrition.items[UI.meal].parts ? partsBox(D.nutrition.items[UI.meal].parts) : `<div class="two" style="margin-top:8px">${inputs.map(([k, n]) => `<label>${n}<input id="f-${k}" data-form inputmode="decimal" autocomplete="off" value="${esc(field(`f-${k}`))}"></label>`).join('')}</div>`}
+      <p class="why" style="margin-top:8px">${UI.meal ? 'Days you already logged keep the old numbers.' : 'Leave calories blank to work them out from the rest.'}</p><p class="ask" id="foodmsg" role="status"></p>
+      <div class="chips">${UI.meal ? btn('mealsave', 'Save changes', { class: 'go' }) + btn('mealcancel', 'Cancel') : btn('mealsave', 'Save as a meal', { class: 'go' }) + btn('foodlog', 'Log it once', a)}</div></section>
+    <section class="card"><h3>Weekly weight and intake</h3><p class="why">Your target gain is 0.25 to 0.5 kg a week.</p>${adjust()}
+      ${wk.length ? `<table style="margin-top:12px"><tr><th>Week of</th><th>Eaten a day</th><th>Gain</th></tr>${wk.map(x => { const i = iw.find(w => w.d === x), b = bw.find(w => w.d === x); return `<tr><td>${nice(E.fromDay(x), { day: 'numeric', month: 'short' })}</td><td>${i ? `${whole(i.kcal)} kcal` : ''}</td><td>${b && known(b.gain) ? `${b.gain >= 0 ? '+' : '−'}${Math.abs(b.gain).toFixed(2)} kg` : ''}</td></tr>`; }).join('')}</table><p class="why" style="margin-top:8px">Today and days under half your target are left out of the averages.</p>` : '<p class="why" style="margin-top:8px">This fills in as you log food and morning weigh-ins.</p>'}
+      <div class="chips">${btn('tab', 'Log a weigh-in', { 'data-v': 'body' })}</div></section>`;
+}
+
 /* ---------- Check-in and export ---------- */
 function checkin() {
-  const list = Object.values(D.checkins).filter(x => !x.gone).sort((a, b) => b.date.localeCompare(a.date)), d = UI.ciDate ?? today(), c = list.find(x => x.date === d) ?? {}, P = D.plan;
-  const { weeks: w, kcal } = E.bodyweight(list.filter(x => !P.kcalAt || x.date >= P.kcalAt)), all = E.bodyweight(list).weeks, last = all.at(-1);
+  const list = Object.values(D.checkins).filter(x => !x.gone).sort((a, b) => b.date.localeCompare(a.date)), d = UI.ciDate ?? today(), c = list.find(x => x.date === d) ?? {};
+  const all = E.bodyweight(list).weeks, last = all.at(-1);
   return `<section class="card"><h3>Morning check-in</h3><p class="why">Three mornings a week is enough.</p><div class="row" style="margin:10px 0"><label>Date<input type="date" id="ci-date" data-c="ciDate" value="${d}" max="${today()}"></label><label>Bodyweight in kg<input id="ci-kg" data-form inputmode="decimal" value="${esc(field('ci-kg', c.kg))}"></label><label>Sleep in hours<input id="ci-sleep" data-form inputmode="decimal" value="${esc(field('ci-sleep', c.sleep))}"></label></div>
     <label>Note<input id="ci-notes" data-form value="${esc(field('ci-notes', c.notes))}"></label><div style="margin-top:12px">${btn('cisave', c.date ? 'Update check-in' : 'Save check-in', { class: 'go', style: 'width:100%' })}</div><p class="ask" id="ci-msg" role="status"></p></section>
-    <section class="card"><h3>Weekly gain</h3>${last && known(last.gain) ? `<p class="big">${last.gain >= 0 ? '+' : '−'}${Math.abs(last.gain).toFixed(2)} kg</p>` : '<p class="why">Needs check-ins in two different weeks.</p>'}<p class="why">Your target is 0.25 to 0.5 kg a week, on ${P.kcal} kcal and ${P.protein} g protein a day.</p>
-      ${kcal ? `<p class="ask" style="margin:10px 0">${kcal < 0 ? 'Gaining too fast' : 'Gaining too slowly'} for 3 weeks. ${kcal < 0 ? 'Cut' : 'Add'} about 200 kcal.</p>${btn('kcal', `Set target to ${P.kcal + kcal} kcal`, { 'data-v': kcal })}` : ''}
+    <section class="card"><h3>Weekly gain</h3>${last && known(last.gain) ? `<p class="big">${last.gain >= 0 ? '+' : '−'}${Math.abs(last.gain).toFixed(2)} kg</p>` : '<p class="why">Needs check-ins in two different weeks.</p>'}<p class="why">Your target is 0.25 to 0.5 kg a week, on ${whole(targets().kcal)} kcal and ${whole(targets().protein)} g protein a day.</p>
+      ${adjust()}
       ${all.length ? `<table style="margin-top:12px"><tr><th>Week of</th><th>Average</th><th>Change</th></tr>${all.slice(-8).reverse().map(x => `<tr><td>${nice(x.start, { day: 'numeric', month: 'short' })}</td><td>${x.avg.toFixed(1)} kg</td><td>${known(x.gain) ? (x.gain >= 0 ? '+' : '−') + Math.abs(x.gain).toFixed(2) : ''}</td></tr>`).join('')}</table>` : ''}</section>
     ${list.length ? `<section class="card"><h3>Past check-ins</h3>${list.slice(0, 30).map(x => `<div class="next"><span>${nice(x.date)}${x.sleep ? `, ${fmt(x.sleep)} h sleep` : ''}${x.notes ? `<br><span class="why">${esc(x.notes)}</span>` : ''}</span><b>${x.kg ? `${fmt(x.kg)} kg` : ''}</b><div class="chips" style="margin:0">${btn('ciedit', 'Edit', { 'data-v': x.date })}${btn('cidel', UI.sure === x.date ? 'Tap again to delete' : 'Delete', { 'data-v': x.date })}</div></div>`).join('')}</section>` : ''}`;
 }
@@ -376,36 +450,49 @@ function scopeWeeks() {
   const ws = weeks(), t = today(), i = Math.max(0, ws.findLastIndex(w => w.start <= t));
   return UI.scope === 'this' ? [ws[i].id] : UI.scope === 'last' ? [ws[Math.max(0, i - 1)].id] : UI.scope === 'block' ? ws.filter(w => w.block === ws[i].block).map(w => w.id) : ws.map(w => w.id);
 }
-const backupText = () => JSON.stringify({ app: 'hulk', saved: new Date().toISOString(), plan: D.plan, gaps: D.gaps, sessions: D.sessions, checkins: D.checkins });
+const backupText = () => JSON.stringify({ app: 'hulk', saved: new Date().toISOString(), ...copyAll() });
 const restoreBox = () => '<label>Load a backup file<input type="file" id="restore" accept=".json,application/json"></label><p class="tip" id="rmsg" role="status"></p>';
 async function restore(file) {
   let msg;
   try {
     const o = JSON.parse(await file.text()); if (o.app !== 'hulk' || !o.plan?.blocks || !o.sessions) throw 0;
     const had = Object.values(D.sessions).reduce((a, s) => a + s.sets.length, 0), bring = (p, v) => { if (v && absorb(p, v, false)) dirty(p); };
-    bring('settings/plan', o.plan); bring('settings/gaps', o.gaps); for (const c of ['sessions', 'checkins']) for (const [id, v] of Object.entries(o[c] ?? {})) bring(`${c}/${id}`, v);
+    for (const k of SINGLES) bring(`settings/${k}`, o[k]); for (const c of COLLS) for (const [id, v] of Object.entries(o[c] ?? {})) bring(`${c}/${id}`, v);
     saveLocal(); msg = `Backup loaded. ${Object.values(D.sessions).reduce((a, s) => a + s.sets.length, 0) - had} sets added.`;
   } catch { msg = 'That file isn’t a backup from this app. Nothing changed.'; }
   render(); const e = $('#rmsg'); if (e) e.textContent = msg;
 }
-const exportText = csv => csv ? E.toCsv(D.plan, D.sessions, scopeWeeks()) : E.toMarkdown(D.plan, D.sessions, Object.values(D.checkins).filter(x => !x.gone).sort((a, b) => a.date.localeCompare(b.date)), scopeWeeks());
+function foodText() {
+  const ids = new Set(scopeWeeks().map(id => weekOf(id).start)), ws = E.intake(D.food, today(), targets().kcal).filter(w => ids.has(w.start)), t = targets(); if (!ws.length) return '';
+  const row = f => `${whole(f.kcal)} kcal, protein ${whole(f.protein)} g, carbs ${whole(f.carbs)} g, fat ${whole(f.fat)} g`;
+  return `\n\n## Food, average per fully logged day\n\n- Target: ${row(t)}\n${ws.map(w => `- Week of ${w.start}: ${row(w)} (${w.n} ${w.n === 1 ? 'day' : 'days'} logged)`).join('\n')}\n`;
+}
+const exportText = csv => csv ? E.toCsv(D.plan, D.sessions, scopeWeeks()) : E.toMarkdown(D.plan, D.sessions, Object.values(D.checkins).filter(x => !x.gone).sort((a, b) => a.date.localeCompare(b.date)), scopeWeeks()).trimEnd() + foodText();
 function exportView() {
   return `<section class="card"><h3>Export for Claude to review</h3><div class="pick" style="margin-top:12px">${[['this', 'This week'], ['last', 'Last week'], ['block', 'Block'], ['all', 'All']].map(([v, t]) => btn('scope', t, { 'data-v': v, 'aria-pressed': UI.scope === v })).join('')}</div>
     <div class="chips" style="margin-bottom:12px">${btn('copymd', 'Copy as text', { class: 'go' })}${downloads ? btn('dl', 'Download .md', { 'data-v': 'md' }) + btn('dl', 'Download .csv', { 'data-v': 'csv' }) : btn('copycsv', 'Copy as CSV')}</div><p class="tip" id="xmsg" role="status"></p>
     <textarea class="out" readonly aria-label="Export preview">${esc(exportText())}</textarea></section>
-    <section class="card"><h3>Backup</h3><p class="why">A full copy of your plan, sessions and check-ins. Loading one adds what’s missing and never removes sets.</p>
+    <section class="card"><h3>Backup</h3><p class="why">A full copy of your plan, sessions, check-ins and food. Loading one adds what’s missing and never removes sets.</p>
     <div class="chips" style="margin-bottom:10px">${downloads ? btn('backup', 'Download backup') : btn('copybackup', 'Copy backup')}</div>${restoreBox()}</section>${HOME ? keyBox() : ''}`;
 }
 
 /* ---------- Render ---------- */
-const TABS = [['train', 'Train', train], ['progress', 'Progress', progress], ['plan', 'Plan', planView], ['body', 'Check-in', checkin], ['export', 'Export', exportView]];
+/* A retired copy of the app: it still sends anything left unsynced on this device, but nothing new can be logged. */
+const MOVED = document.documentElement.dataset.moved;
+function renderMoved() {
+  $('#head').innerHTML = '<div class="top" style="padding-top:22px"><h1>This is the old app</h1></div>'; $('#tabs').innerHTML = ''; UI.restEnd = null; drawRest();
+  $('#main').innerHTML = `<section class="card"><h3>Your log has moved</h3><p style="margin:8px 0">Log from the Hulk icon on your iPhone’s Home Screen. Nothing can be logged here any more, so your log stays in one place.</p><p><a href="${esc(MOVED)}">Open the new app</a></p><p class="why" id="syncnow" style="margin-top:12px">${sync}</p></section>
+    <section class="card"><h3>Old copy</h3><p class="why" style="margin:4px 0 10px">Everything logged here up to the move is still kept.</p>${btn('copybackup', 'Copy backup')}<p class="tip" id="xmsg" role="status"></p></section>`;
+}
+const TABS = [['train', 'Train', train], ['food', 'Food', foodView], ['progress', 'Progress', progress], ['plan', 'Plan', planView], ['body', 'Check-in', checkin], ['export', 'Export', exportView]];
 function render(top) {
   if (!D.plan) return;
+  if (MOVED) return renderMoved();
   if (!UI.week || !weekOf(UI.week)) goToday();
   const y = scrollY, fid = document.activeElement?.id, t = TABS.find(t => t[0] === UI.tab);
   try { $('#main').innerHTML = t[2](); } catch (err) { console.error(err); $('#main').innerHTML = `<section class="card"><h3>This screen couldn’t load</h3><p style="margin:8px 0">Your log is safe. Try another tab, or copy a backup and send it to Claude.</p>${btn('copybackup', 'Copy backup')}<p class="tip" id="xmsg" role="status"></p></section>`; }
-  $('#head').innerHTML = UI.tab === 'train' ? trainHead() : `<div class="top" style="padding-top:22px"><h1>${{ progress: 'Progress', plan: 'Plan', body: 'Check-in', export: 'Export' }[UI.tab]}</h1><p id="syncnow">${sync}</p></div>`;
-  $('#tabs').innerHTML = TABS.map(([v, n]) => btn('tab', `${icon(v)}<span>${n}</span>`, { 'data-v': v, ...(v === UI.tab ? { 'aria-current': 'page' } : {}) })).join('');
+  $('#head').innerHTML = UI.tab === 'train' ? trainHead() : UI.tab === 'food' ? foodHead() : `<div class="top" style="padding-top:22px"><div class="now"><h1>${t[1]}</h1>${UI.tab === 'export' ? '' : `<div class="glass solo">${exportBtn()}</div>`}</div><p id="syncnow">${sync}</p></div>`;
+  $('#tabs').innerHTML = TABS.filter(([v]) => v !== 'export').map(([v, n]) => btn('tab', `${icon(v)}<span>${n}</span>`, { 'data-v': v, ...(v === UI.tab ? { 'aria-current': 'page' } : {}) })).join('');
   ro.disconnect(); document.querySelectorAll('[data-chart]').forEach(s => { draw(s); ro.observe(s); });
   scrollTo(0, top ? 0 : y);
   if (fid && !top) document.getElementById(fid)?.focus({ preventScroll: true });
@@ -462,7 +549,7 @@ const A = {
     });
     return false;
   },
-  tab: d => { UI.tab = d.v; UI.sure = null; render(true); return false; },
+  tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'food') { UI.foodDate = null; UI.entry = null; } render(true); return false; },
   today: () => { goToday(); render(true); return false; },
   week: d => { const ws = weeks(), i = ws.findIndex(w => w.id === UI.week) + +d.v; if (ws[i]) UI.week = ws[i].id; UI.open = null; render(true); return false; },
   day: d => { UI.day = d.v; UI.open = null; render(true); return false; },
@@ -499,7 +586,26 @@ const A = {
   nxadd() { const name = $('#nx-name').value.trim(), inc = num($('#nx-inc').value); if (!name || !inc) { $(name ? '#nx-inc' : '#nx-name').focus(); return false; } const m = $('#nx-muscle').value; let id = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '') || 'exercise'; while (D.plan.exercises[id]) id += '_2'; D.plan.exercises[id] = { id, name, tier: 'accessory', load: $('#nx-load').value, muscles: [m], inc, region: ['quads', 'hamstrings', 'glutes', 'calves'].includes(m) ? 'lower' : 'upper' }; UI.form = {}; savePlan(); },
   cisave() { const date = $('#ci-date').value, k = num($('#ci-kg').value), sl = num($('#ci-sleep').value), notes = $('#ci-notes').value.trim(); if (!date || (!k && !sl && !notes)) { $('#ci-kg').focus(); return false; } if (k && (k < 30 || k > 300)) { $('#ci-kg').focus(); $('#ci-msg').textContent = 'Check the bodyweight.'; return false; } if (sl > 24) { $('#ci-sleep').focus(); $('#ci-msg').textContent = 'Check the hours.'; return false; } D.checkins[date] = { ...D.checkins[date], date, kg: k, sleep: sl, notes, gone: undefined }; put(`checkins/${date}`); UI.ciDate = null; UI.form = {}; },
   ciedit: d => { UI.form = {}; UI.ciDate = d.v; render(true); return false; }, cidel(d) { if (sure(d.v)) { D.checkins[d.v].gone = true; put(`checkins/${d.v}`); } },
-  kcal: d => { D.plan.kcal += +d.v; D.plan.kcalAt = today(); savePlan(); },
+  kcal(d) { const t = targets(); setTargets({ kcal: t.kcal + +d.v, ...(t.carbs ? { carbs: Math.max(0, t.carbs + d.v / 4) } : {}), since: today() }); },
+  foodday: d => { const n = E.fromDay(E.toDay(foodDate()) + +d.v); clearParts(); UI.foodDate = n >= today() ? null : n; UI.entry = null; render(true); return false; }, foodtoday: () => { UI.foodDate = null; UI.entry = null; render(true); return false; },
+  eat(d) {
+    const m = meals().find(x => x.id === d.k); if (!m || now() - (UI.ate?.[m.id] ?? 0) < 700) return false; // a double tap is one meal
+    UI.ate = { [m.id]: now() }; addFood(d.d, { ...Object.fromEntries(['name', ...E.MACROS].map(k => [k, m[k]])), meal: m.id, n: 1, ...(m.parts ? { q: Object.fromEntries(Object.entries(m.parts).map(([k, p]) => [k, p.q])) } : {}) });
+  },
+  again(d) { const t = eatenOn(d.v); if (eatenOn(d.d).length) return; t.forEach((v, x) => { const { id, at, made, ...rest } = v; addFood(d.d, rest, x); }); },
+  entry: d => { UI.entry = UI.entry === d.k ? null : d.k; clearParts(); if (UI.meal) clearFood(); },
+  amounts(d) { const f = D.food[d.d], v = f.items[d.k], q = readParts(); if (!q) return false; Object.assign(v, E.partsTotal(D.nutrition.items[v.meal].parts, q), { q, at: now() }); put(`food/${d.d}`); UI.entry = null; clearParts(); },
+  portion(d) { const f = D.food[d.d]; Object.assign(f.items[d.k], { n: +d.v, at: now() }); put(`food/${d.d}`); UI.entry = null; clearParts(); },
+  uneat(d) { const f = D.food[d.d]; Object.assign(f.items[d.k], { gone: true, at: now() }); put(`food/${d.d}`); UI.entry = null; clearParts(); },
+  foodlog(d) { const v = readFood(); if (!v) return false; addFood(d.d, { ...v, n: 1 }); clearFood(); },
+  mealsave() {
+    const v = readFood(); if (!v) return false; const n = nutrition(), id = UI.meal ?? newId();
+    n.items[id] = { made: now(), ...n.items[id], ...v, at: now() }; put('settings/nutrition'); clearFood(); UI.foodMsg = `${v.name} is saved. Tap it to log it.`;
+  },
+  mealedit(d) { const m = nutrition().items[d.k]; clearFood(); UI.entry = null; UI.meal = d.k; for (const k of ['name', ...E.MACROS]) UI.form[`f-${k}`] = String(m[k] ?? ''); UI.sure = null; render(); document.getElementById('f-name').closest('.card').scrollIntoView({ block: 'start' }); return false; },
+  mealcancel: () => clearFood(),
+  mealdel(d) { if (sure(d.k)) { Object.assign(nutrition().items[d.k], { gone: true, at: now() }); put('settings/nutrition'); if (UI.meal === d.k) clearFood(); } },
+  editmeals: () => { UI.editMeals = !UI.editMeals; UI.sure = null; }, edittargets: () => { UI.editTargets = !UI.editTargets; },
   backup() { downloads.save({ filename: `hulk-backup-${today()}.json`, data: backupText() }).then(() => say('Backup saved.'), () => say('Not saved.')); return false; }, copybackup: () => copy(backupText()),
   copymd: () => copy(exportText()), copycsv: () => copy(exportText(true)),
   dl(d) { downloads.save({ filename: `training-${UI.scope}-${today()}.${d.v}`, data: exportText(d.v === 'csv') }).then(() => say('Saved.'), () => say('Not saved.')); return false; },
@@ -512,12 +618,12 @@ function attempt(d, reps) {
   const el = document.getElementById(`w|${i.key}|${n}`), w = num(el.value); if (!w) { flag(el, 'Enter the weight.'); return false; }
   record(i, n, { w, reps, rir: null, test: true }); if (reps && n < 4) startRest(240);
 }
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|copy|finish|made|miss|cisave)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|copy|finish|made|miss|cisave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
 document.addEventListener('toggle', e => { const t = e.target; if (t.dataset?.blk && t.open) UI.blk = t.dataset.blk; }, true);
 document.addEventListener('focusin', e => { if (e.target.dataset?.i) e.target.select(); });
 document.addEventListener('input', e => {
   const { i: f, k, n } = e.target.dataset;
-  if ('form' in e.target.dataset) { UI.form[e.target.id] = e.target.value; return; }
+  if ('form' in e.target.dataset) { UI.form[e.target.id] = e.target.value; if (e.target.dataset.part) { const m = D.nutrition.items[UI.meal ?? D.food[foodDate()]?.items[UI.entry]?.meal]; $('#ptotal').textContent = partsText(E.partsTotal(m.parts, { ...(UI.meal ? {} : D.food[foodDate()].items[UI.entry].q), ...typedParts() })); } return; }
   if (e.target.id === 'notes') { const s = session(); s.notes = e.target.value; put(`sessions/${s.id}`); return; }
   if (!f) return;
   const it = itemBy(k), s = it && find(D.sessions[sid()], it.ex, it.role, +n), v = num(e.target.value);
@@ -530,6 +636,7 @@ const C = {
   note(el, k) { const s = session(); s.exNotes = { ...s.exNotes, [k]: el.value.trim() }; saveSession(s); },
   notes() { return false; }, fatigue(el) { const s = session(); s.fatigue = el.checked; saveSession(s); return false; },
   goal(el, k) { const v = num(el.value); if (v) { D.plan.test[k] = E.attemptsFor(v, ex(k).region); savePlan(); } },
+  target(el, k) { const v = num(el.value); if (v === null && el.value.trim()) return false; if (v > (k === 'kcal' ? 15000 : 2000)) return false; setTargets({ [k]: v, ...(k === 'kcal' ? { since: today() } : {}) }); },
   volWeek(el) { UI.volWeek = el.value; }, tplBlock(el) { UI.tplBlock = el.value; }, ciDate(el) { UI.form = {}; UI.ciDate = el.value || null; }, sdate(el) { if (el.value) { const s = session(); s.date = el.value; saveSession(s); } return false; }, shift(el) { UI.shift = el.checked; return false; },
   bname(el, k) { if (el.value.trim()) block(k).name = el.value.trim(); savePlan(); }, bnote(el, k) { block(k).note = el.value.trim(); savePlan(); }, btype(el, k) { const b = block(k), P = D.plan, was = b.type; b.type = el.value; if (el.value === 'deload') { b.template = 'peak'; delete P.templates[k]; } else if (el.value === 'test' || was === 'test' || !P.templates[k]) { delete b.template; const src = P.templates[{ test: 'test', peak: 'peak', size: 'size' }[el.value] ?? 'str']; P.templates[k] = JSON.parse(JSON.stringify(src)); } if (UI.tplBlock === k && !P.templates[k]) UI.tplBlock = null; savePlan(); },
   bstart(el, k) { if (!el.value) return; const d = E.toDay(el.value); moveTo(block(k), d - ((d + 3) % 7) - E.toDay(block(k).start), true); },
