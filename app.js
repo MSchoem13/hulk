@@ -12,11 +12,11 @@ const DAYNAMES = E.DAYS.map(d => d[0]), OFF = Object.fromEntries(E.DAYS);
 /* ---------- Storage: this device first, then the shared database ----------
    Nothing logged is ever deleted because another copy lacks it. Copies are merged set by set. */
 const KEY = 'hulk.v1';
-let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, gear: null, food: {}, dirty: {}, draft: {}, ui: null };
+let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, gear: null, events: null, food: {}, dirty: {}, draft: {}, ui: null };
 try { D = { ...D, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch {}
 let db = null, sync = 'Connecting…', localOk = true, saveT, flushing = false, retry = 2000, ended = false;
 let downloads = null;
-const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition', 'gear'];
+const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition', 'gear', 'events'];
 const heard = {}; // collections whose stored copy has been read: nothing is uploaded before that
 function saveLocal() { clearTimeout(saveT); saveT = null; if (D.plan) D.ui = { tab: UI.tab, week: UI.week, day: UI.day, open: UI.open, active: UI.active, restEnd: UI.restEnd, rang: UI.rang, on: today() }; try { localStorage.setItem(KEY, JSON.stringify(D)); localOk = true; } catch { localOk = false; } }
 const saveSoon = () => { saveT ??= setTimeout(saveLocal, 250); };
@@ -48,7 +48,7 @@ async function ghSync() {
         for (const p of allPaths()) if (!seen.has(p)) D.dirty[p] ??= 1;
       }
       const more = D.plan ? await gh.handover() : null, bring = (p, v) => { if (v && absorb(p, v, false)) { D.dirty[p] = (D.dirty[p] ?? 0) + 1; changed = true; } };
-      if (more) { bring('settings/nutrition', more.nutrition); bring('settings/gear', more.gear); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
+      if (more) { bring('settings/nutrition', more.nutrition); bring('settings/gear', more.gear); bring('settings/events', more.events); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
       if (changed) { saveLocal(); soft(); }
       const sent = { ...D.dirty };
       if (!Object.keys(sent).length || !D.plan) break;
@@ -93,7 +93,7 @@ function setSync() {
 /** Bring in another copy of a document. Returns true if anything on screen may change. */
 function absorb(path, theirs, toUpload = true) {
   const mine = read(path), c = path.split('/')[0];
-  const byItem = c === 'food' || path === 'settings/nutrition';
+  const byItem = c === 'food' || path === 'settings/nutrition' || path === 'settings/events';
   if (!theirs || (c === 'sessions' && !Array.isArray(theirs.sets)) || (byItem && typeof theirs.items !== 'object')) return false;
   const out = !mine ? theirs : byItem ? E.mergeFood(theirs, mine) : c === 'sessions' ? (D.dirty[path] ? E.mergeSession(mine, theirs) : E.mergeSession(theirs, mine)) : D.dirty[path] ? E.newer(mine, theirs) : E.newer(theirs, mine);
   const text = E.stable(out), changed = !mine || text !== E.stable(mine);
@@ -118,7 +118,7 @@ addEventListener('storage', e => {
   if (e.key !== KEY || !e.newValue) return;
   try {
     const o = JSON.parse(e.newValue); let changed = false;
-    for (const k of ['plan', 'nutrition', 'gear']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
+    for (const k of ['plan', 'nutrition', 'gear', 'events']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
     for (const c of COLLS) for (const id of Object.keys(o[c] ?? {})) changed = absorb(`${c}/${id}`, o[c][id], false) || changed;
     for (const k of Object.keys(o.dirty ?? {})) if (!D.dirty[k]) dirty(k);
     if (changed) soft();
@@ -164,7 +164,7 @@ async function connect() {
 }
 
 /* ---------- State helpers ---------- */
-const UI = { tab: 'train', week: null, day: null, lift: 'bench_press', volWeek: null, foodDate: null, tplBlock: null, tplDay: 'Push', scope: 'this', ciDate: null, form: {}, on: null };
+const UI = { tab: 'train', week: null, day: null, lift: 'bench_press', volWeek: null, foodDate: null, month: null, calDay: null, tplBlock: null, tplDay: 'Push', scope: 'this', ciDate: null, form: {}, on: null };
 const ex = id => D.plan.exercises[id] ?? { id, name: id, muscles: [], inc: 2.5, load: 'machine', tier: 'accessory' };
 const weeks = () => E.weeksOf(D.plan), weekOf = id => weeks().find(w => w.id === id);
 const sid = () => `${UI.week}-${UI.day}`;
@@ -298,7 +298,7 @@ function testCard(i, own) {
 function trainHead() {
   const w = weekOf(UI.week), date = E.fromDay(E.toDay(w.start) + OFF[UI.day]), t = today();
   const { done, all } = view.prog, C = 2 * Math.PI * 34, part = all ? Math.min(1, done / all) : 0;
-  return `<div class="bar"><div class="glass">${btn('week', icon('left'), { 'data-v': -1, 'aria-label': 'Previous week' })}${btn('week', icon('right'), { 'data-v': 1, 'aria-label': 'Next week' })}</div><div class="glass">${btn('today', 'Today')}${exportBtn()}</div></div>
+  return `<div class="bar"><div class="glass">${btn('week', icon('left'), { 'data-v': -1, 'aria-label': 'Previous week' })}${btn('week', icon('right'), { 'data-v': 1, 'aria-label': 'Next week' })}${btn('calendar', icon('plan'), { 'aria-label': 'Calendar' })}</div><div class="glass">${btn('today', 'Today')}${exportBtn()}</div></div>
     <div class="top"><div class="now"><div><p class="eyebrow">${esc(w.label)}, ${date === t ? 'today' : nice(date)}</p><h1>${UI.day}</h1><p id="syncnow">${sync}</p></div>
     ${all ? `<div class="ring" role="img" aria-label="${done} of ${all} sets done"><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="34"/>${part ? `<circle cx="38" cy="38" r="34" stroke-dasharray="${C * part} ${C}"/>` : ''}</svg><span>${done}/${all}</span></div>` : ''}</div>
     <div class="days">${E.DAYS.map(([d, o]) => btn('day', `${d}<small>${D.sessions[`${w.id}-${d}`]?.done ? '<span class="ok">✓</span> ' : ''}${nice(E.fromDay(E.toDay(w.start) + o), { day: 'numeric', month: 'short' })}</small>`, { 'data-v': d, 'aria-current': d === UI.day })).join('')}</div></div>`;
@@ -379,11 +379,38 @@ const ro = new ResizeObserver(es => es.forEach(e => draw(e.target)));
 /* ---------- Plan ---------- */
 const TYPES = [['volume', 'Volume'], ['intensity', 'Intensity'], ['deload', 'Deload'], ['peak', 'Peak'], ['test', 'Test week'], ['size', 'Size'], ['strength', 'Strength']];
 const usedWeeks = b => Math.max(0, ...weeks().filter(w => w.block === b && Object.values(D.sessions).some(s => s.week === w.id && s.sets.length)).map(w => w.idx + 1));
+const EV = () => E.eaten(D.events), monthOf = d => d.slice(0, 7), span = e => e.start === e.end ? nice(e.start, { day: 'numeric', month: 'short' }) : `${nice(e.start, { day: 'numeric', month: 'short' })} to ${nice(e.end, { day: 'numeric', month: 'short' })}`;
+function calendarView() {
+  const t = today(), sel = UI.calDay ?? t, month = UI.month ?? monthOf(sel), days = E.monthDays(month), map = E.calendar(D.plan, D.sessions, days[0], days.at(-1), t), ws = weeks(), evs = EV();
+  const first = monthOf([ws[0].start, t].sort()[0]), last = monthOf([E.fromDay(E.toDay(ws.at(-1).start) + 6), t].sort()[1]);
+  const WORD = { done: 'done', about: 'done that week, exact day not recorded', part: 'started', planned: 'planned', missed: 'nothing logged' };
+  let h = ''; days.forEach((d, n) => {
+    if (n % 7 === 0) { const w = ws.filter(w => w.start === d), end = E.fromDay(E.toDay(d) + 6), ev = evs.filter(e => e.start <= end && e.end >= d); h += `<p class="wk${w.some(x => x.type === 'test') ? ' test' : ''}"><span>${esc(w.map(x => x.label).join(', '))}</span><span class="trip">${esc(ev.map(e => e.name).join(', '))}</span></p>`; }
+    const l = map.get(d) ?? [], e = evs.filter(e => e.start <= d && e.end >= d), out = monthOf(d) !== month;
+    h += btn('calday', `<b>${+d.slice(8)}</b>${l.map(x => `<small class="${x.state}${x.week.type === 'test' ? ' test' : ''}">${x.day}</small>`).join('')}${e.length ? `<i class="${d === e[0].start || n % 7 === 0 ? 'a' : ''}${d === e[0].end || n % 7 === 6 ? ' z' : ''}"></i>` : ''}`, { 'data-v': d, class: `day ${l[0]?.state ?? ''}${out ? ' far' : ''}${d === t ? ' now' : ''}`, 'aria-pressed': d === sel, 'aria-label': [nice(d), ...l.map(x => `${x.day}, ${WORD[x.state]}`), ...e.map(x => x.name)].join(', ') });
+  });
+  const has = k => [...map.values()].flat().some(x => x.state === k);
+  return `<section class="card cal"><div class="head2"><h3>${nice(`${month}-01`, { month: 'long', year: 'numeric' })}</h3><div class="nav">${btn('calmonth', icon('left'), { 'data-v': -1, 'aria-label': 'Previous month', disabled: month <= first ? '' : undefined })}${btn('caltoday', 'Today')}${btn('calmonth', icon('right'), { 'data-v': 1, 'aria-label': 'Next month', disabled: month >= last ? '' : undefined })}</div></div>
+    <div class="month"><div class="dow" aria-hidden="true">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(x => `<span>${x}</span>`).join('')}</div>${h}</div>
+    ${has('about') ? '<p class="why" style="margin-top:12px">Dashed days were done that week, but the exact day wasn’t recorded.</p>' : ''}</section>${dayCard(sel, evs)}`;
+}
+function dayCard(d, evs) {
+  const list = E.calendar(D.plan, D.sessions, d, d, today()).get(d) ?? [], w = weeks().find(w => w.start <= d && E.fromDay(E.toDay(w.start) + 6) >= d), e = evs.filter(e => e.start <= d && e.end >= d), kcal = E.dayTotal(D.food[d]).kcal, c = D.checkins[d];
+  const SAY = { done: 'Done', about: 'Done this week. The exact day wasn’t recorded.', part: 'Started, not finished', planned: d === today() ? 'Planned for today' : 'Planned', missed: 'Nothing logged' };
+  const lines = x => { const own = D.sessions[x.id]; if (x.state === 'done' || x.state === 'about') { const g = E.groups(own).filter(g => g.role !== 'warmup'), m = g.filter(g => g.role !== 'accessory'); return (m.length ? m : g.slice(0, 3)).map(g => [ex(g.ex).name, g.sets.map(setText).slice(0, 2).join(', ') + (g.sets.length > 2 ? ` +${g.sets.length - 2}` : '')]); }
+    const it = E.buildSession(D.plan, D.sessions, x.week.id, x.day).items, mains = it.filter(i => i.role !== 'accessory'), m = mains.length ? mains : it.slice(0, 4), more = it.length - m.length; return [...m.map(i => i.role === 'test' ? [`${ex(i.ex).name} test`, i.attempts.map(fmt).join(' / ')] : [ex(i.ex).name, `${i.sets}×${i.lo === i.hi ? i.lo : `${i.lo}-${i.hi}`} at ${loadText(i.ex, i.target.weight)}`]), ...(more ? [[mains.length ? `${more} ${more === 1 ? 'accessory' : 'accessories'}` : `${more} more`, '']] : [])]; };
+  return `<section class="card"><p class="eyebrow">${esc(w?.label ?? 'Outside your plan')}</p><h3>${nice(d, { weekday: 'long', day: 'numeric', month: 'long' })}</h3>
+    ${e.map(x => `<div class="next" style="margin-top:10px"><span><span class="trip">${esc(x.name)}</span><br><span class="why">${span(x)}</span></span>${btn('evdel', UI.sure === x.id ? 'Tap again to remove' : 'Remove', { 'data-k': x.id })}</div>`).join('')}
+    ${list.map(x => `<div style="margin-top:12px"><div class="head2" style="align-items:center;margin-bottom:10px"><div><b style="font-weight:600">${x.day}</b><p class="why">${SAY[x.state]}</p></div>${btn('calopen', 'Open', { 'data-v': x.week.id, 'data-k': x.day, class: 'openit' })}</div>${lines(x).map(([a, b]) => `<div class="next"><span>${esc(a)}</span><b>${esc(b)}</b></div>`).join('')}</div>`).join('') || (e.length ? '' : `<p class="why" style="margin-top:6px">${w ? 'No training planned.' : ''}</p>`)}
+    ${kcal ? `<div class="next"><span>Food</span><b>${whole(kcal)} kcal</b></div>` : ''}${c?.kg && !c.gone ? `<div class="next"><span>Bodyweight</span><b>${fmt(c.kg)} kg</b></div>` : ''}
+    <div class="chips">${btn('evadd', UI.evForm ? 'Cancel' : 'Add a trip or event', { 'aria-expanded': !!UI.evForm })}</div>
+    ${UI.evForm ? `<div class="panel"><label>Name<input id="ev-name" data-form autocomplete="off" value="${esc(field('ev-name'))}"></label><div class="two"><label>From<input type="date" id="ev-from" data-form value="${esc(field('ev-from', d))}"></label><label>To<input type="date" id="ev-to" data-form value="${esc(field('ev-to', d))}"></label></div><p class="ask" id="evmsg" role="status"></p>${btn('evsave', 'Save', { class: 'go' })}</div>` : ''}</section>`;
+}
 function planView() {
   const P = D.plan, withT = P.blocks.filter(b => P.templates[b.id]);
   const b = withT.find(x => x.id === UI.tplBlock) ?? withT.find(x => x.id === weekOf(UI.week)?.block.id) ?? withT[0]; UI.tplBlock = b?.id;
   const items = P.templates[b?.id]?.[UI.tplDay] ?? [], bl = [...P.blocks].sort((x, y) => x.start.localeCompare(y.start));
-  return `<h2 style="margin-top:4px">Blocks</h2><section class="card"><label class="row" style="flex-wrap:nowrap;font-size:16px;padding-bottom:14px"><span>Moving a block moves the later ones too</span><input type="checkbox" id="shift"${UI.shift === false ? '' : ' checked'} data-c="shift"></label>
+  return `${calendarView()}<h2>Blocks</h2><section class="card"><label class="row" style="flex-wrap:nowrap;font-size:16px;padding-bottom:14px"><span>Moving a block moves the later ones too</span><input type="checkbox" id="shift"${UI.shift === false ? '' : ' checked'} data-c="shift"></label>
     ${bl.map((x, n) => { const end = E.fromDay(E.toDay(x.start) + 7 * x.weeks - 1), nx = bl[n + 1], clash = nx && nx.start <= end; return `<details class="item"${UI.blk === x.id ? ' open' : ''} data-blk="${esc(x.id)}"><summary><span><b>${esc(x.name)}</b><br>${nice(x.start, { day: 'numeric', month: 'short', year: 'numeric' })} to ${nice(end, { day: 'numeric', month: 'short' })}${x.note ? `<br>${esc(x.note)}` : ''}${clash ? '<br><span class="ask">Overlaps the next block</span>' : ''}</span></summary>
       <div class="row"><label>Name<input data-c="bname" data-k="${esc(x.id)}" value="${esc(x.name)}"></label><label>Type<select data-c="btype" data-k="${esc(x.id)}"${usedWeeks(x) ? ' disabled' : ''}>${opts(TYPES, x.type)}</select></label></div>
       <div class="row"><label>Starts (Monday)<input type="date" data-c="bstart" data-k="${esc(x.id)}" value="${x.start}"></label><label>Weeks<input inputmode="numeric" data-c="bweeks" data-k="${esc(x.id)}" value="${x.weeks}"></label></div>
@@ -584,8 +611,18 @@ const A = {
     });
     return false;
   },
+  calendar: () => { const w = weekOf(UI.week); UI.calDay = E.fromDay(E.toDay(w.start) + OFF[UI.day]); UI.month = null; UI.tab = 'plan'; UI.sure = null; render(true); return false; },
+  calday: d => { UI.calDay = d.v; UI.month = monthOf(d.v); UI.sure = null; }, caltoday: () => { UI.calDay = null; UI.month = null; },
+  calmonth: d => { const [y, m] = (UI.month ?? monthOf(UI.calDay ?? today())).split('-').map(Number), x = new Date(Date.UTC(y, m - 1 + +d.v, 1)).toISOString().slice(0, 7); UI.month = x; },
+  calopen: d => { UI.week = d.v; UI.day = d.k; UI.tab = 'train'; UI.open = null; render(true); return false; },
+  evadd: () => { UI.evForm = !UI.evForm; for (const k of ['name', 'from', 'to']) delete UI.form[`ev-${k}`]; },
+  evsave() {
+    const name = $('#ev-name').value.trim(), start = $('#ev-from').value, end = $('#ev-to').value || start, msg = $('#evmsg'); if (!name) { $('#ev-name').focus(); msg.textContent = 'Give it a name.'; return false; } if (!start) { msg.textContent = 'Pick the first day.'; return false; } if (end < start) { msg.textContent = 'The last day is before the first.'; return false; }
+    const ev = D.events ??= { items: {} }; ev.items[newId()] = { name, start, end, made: now(), at: now() }; put('settings/events'); UI.evForm = false; for (const k of ['name', 'from', 'to']) delete UI.form[`ev-${k}`]; UI.calDay = start; UI.month = monthOf(start);
+  },
+  evdel(d) { if (sure(d.k)) { Object.assign(D.events.items[d.k], { gone: true, at: now() }); put('settings/events'); } },
   update: () => { useUpdate(); return false; },
-  tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'food') { UI.foodDate = null; UI.entry = null; } render(true); return false; },
+  tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'plan') { UI.calDay = null; UI.month = null; } if (d.v === 'food') { UI.foodDate = null; UI.entry = null; } render(true); return false; },
   today: () => { goToday(); render(true); return false; },
   week: d => { const ws = weeks(), i = ws.findIndex(w => w.id === UI.week) + +d.v; if (ws[i]) UI.week = ws[i].id; UI.open = null; render(true); return false; },
   day: d => { UI.day = d.v; UI.open = null; render(true); return false; },
@@ -656,7 +693,7 @@ function attempt(d, reps) {
   const el = document.getElementById(`w|${i.key}|${n}`), w = num(el.value); if (!w) { flag(el, 'Enter the weight.'); return false; }
   record(i, n, { w, reps, rir: null, test: true }); if (reps && n < 4) startRest(240);
 }
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|quick|copy|finish|made|miss|cisave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|quick|copy|finish|made|miss|cisave|evsave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
 document.addEventListener('toggle', e => { const t = e.target; if (t.dataset?.blk && t.open) UI.blk = t.dataset.blk; }, true);
 document.addEventListener('focusin', e => { if (e.target.dataset?.i) { e.target.select(); if (e.target.dataset.k !== UI.active) { UI.active = e.target.dataset.k; soft(); } } });
 document.addEventListener('input', e => {

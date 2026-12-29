@@ -370,3 +370,23 @@ export function plateLoad(weight, bar = 20, plates = PLATES) {
   const total = bar + u / U * 2, out = []; while (u) { out.push(from[u]); u -= from[u] * U; }
   return { side: out, total, exact: Math.abs(total - weight) < 1e-6 };
 }
+
+/* ---------- Calendar ---------- */
+/** What happened or is planned on each date from `from` to `to`: Map(date -> [{id, week, day, state}]).
+    done: logged, on a known date. about: logged that week, but the exact day wasn't recorded, so it sits on its planned day.
+    part: started. planned: still to come. missed: its day has passed with nothing logged. */
+export function calendar(plan, sessions, from, to, today) {
+  const out = new Map(), add = (date, v) => { if (date >= from && date <= to) (out.get(date) ?? out.set(date, []).get(date)).push(v); };
+  for (const w of weeksOf(plan)) for (const [day, o] of DAYS) {
+    const id = `${w.id}-${day}`, s = sessions[id], on = fromDay(toDay(w.start) + o), v = { id, week: w, day };
+    if (s?.sets.length) add(s.date ?? on, { ...v, state: s.done ? (s.date ? 'done' : 'about') : 'part' });
+    else if (plan.templates[w.block.template ?? w.block.id]?.[day]?.length) add(on, { ...v, state: on < today ? 'missed' : 'planned' });
+  }
+  return out;
+}
+/** The dates shown for a month: whole Monday weeks. */
+export function monthDays(month) {
+  const a = toDay(`${month}-01`), [y, m] = month.split('-').map(Number), end = Math.round(Date.UTC(y, m, 1) / 864e5), out = [];
+  for (let d = a - ((a + 3) % 7); d < end || out.length % 7; d++) out.push(fromDay(d));
+  return out;
+}
