@@ -127,7 +127,19 @@ addEventListener('storage', e => {
 const listen = c => db?.collection(c).onSnapshot(receive(c), err => {
   if (err?.code === 'revoked') { db = null; ended = true; setSync(); } else setTimeout(() => listen(c), 30000);
 });
+/* A new version installs itself in the background. It is used straight away if nothing is being done here, else when the app is next opened or the Update button is tapped. Everything logged is on the phone before the page reloads. */
+let updateReady = false, touched = false;
+const quiet = () => !typing() && !Object.keys(UI.form).length;
+function useUpdate() { saveLocal(); if (localOk) location.reload(); }
+function keepUpdated() {
+  const sw = navigator.serviceWorker; if (!sw) return;
+  let had = !!sw.controller; addEventListener('pointerdown', () => { touched = true; }, { once: true, capture: true });
+  sw.addEventListener('controllerchange', () => { if (!had) { had = true; return; } updateReady = true; if (!touched && quiet()) useUpdate(); else drawUpdate(); });
+  sw.register('sw.js', { updateViaCache: 'none' }).then(reg => { document.addEventListener('visibilitychange', () => { if (document.hidden) return; if (updateReady && quiet()) useUpdate(); else reg.update().catch(() => {}); }); }).catch(() => {});
+}
+function drawUpdate() { const el = $('#update'); if (el) { el.hidden = !updateReady; el.innerHTML = updateReady ? `<span>A new version is ready</span>${btn('update', 'Update')}` : ''; } }
 function connectHome() {
+  document.body.insertAdjacentHTML('beforeend', '<div id="update" role="status" hidden></div>'); drawUpdate();
   let token = null; try { token = localStorage.getItem(KEYNAME); } catch {}
   if (token) gh = github({ token, owner: owner(), repo: DATA_REPO });
   downloads = { async save({ filename, data }) {
@@ -136,7 +148,7 @@ function connectHome() {
     const a = document.createElement('a'); a.href = URL.createObjectURL(f); a.download = filename; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 60000);
   } };
   navigator.storage?.persist?.().catch(() => {});
-  navigator.serviceWorker?.register('sw.js').catch(() => {});
+  keepUpdated();
   if (!D.plan) $('#main').innerHTML = gh ? '<p class="empty">Fetching your training log…</p>' : setup();
   setSync();
   if (gh) ghSync().then(() => { if (!D.plan) $('#main').innerHTML = `<p class="ask" style="margin:20px 8px">${esc(GH_WHY[ghState] ?? 'There is no training log in that repository yet.')}</p>${setup()}`; });
@@ -549,6 +561,7 @@ const A = {
     });
     return false;
   },
+  update: () => { useUpdate(); return false; },
   tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'food') { UI.foodDate = null; UI.entry = null; } render(true); return false; },
   today: () => { goToday(); render(true); return false; },
   week: d => { const ws = weeks(), i = ws.findIndex(w => w.id === UI.week) + +d.v; if (ws[i]) UI.week = ws[i].id; UI.open = null; render(true); return false; },
@@ -651,7 +664,7 @@ document.addEventListener('change', e => { const f = C[e.target.dataset?.c]; if 
 /* A new version reloads the page: keep the place and any running timer. */
 const hot = window.claude?.hot;
 hot?.snapshot?.(() => ({ ui: UI }));
-const start = d => { UI.on = today(); if (D.ui?.on === today()) { const { on, ...u } = D.ui; Object.assign(UI, u); } if (d?.ui) Object.assign(UI, d.ui); render(); if (UI.restEnd) { restT = setInterval(drawRest, 500); } };
+const start = d => { UI.on = today(); if (D.ui?.on === today()) { const { on, ...u } = D.ui; Object.assign(UI, u); } if (d?.ui) Object.assign(UI, d.ui); render(); if (UI.restEnd) { restT = setInterval(drawRest, 500); drawRest(); } };
 if (hot?.ready) hot.ready(start); else start(hot?.data);
 connect();
 (async () => { if (HOME) return; try { downloads = await window.claude.use('downloads'); } catch {} if (downloads && UI.tab === 'export') render(); })();
