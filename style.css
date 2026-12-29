@@ -128,3 +128,10 @@ button.plain{background:none;color:var(--tint);margin:-10px -10px 0 0;flex:none}
 .day i{position:absolute;left:-4px;right:-4px;bottom:2px;height:4px;background:var(--warn)}.day i.a{left:6px;border-radius:2px 0 0 2px}.day i.z{right:6px;border-radius:0 2px 2px 0}.day i.a.z{border-radius:2px}
 .openit{color:var(--tint);font-weight:600;flex:none}
 @media(max-width:350px){.day small{font-size:11px}.cal h3{font-size:17px}}
+.best{color:var(--tint);font-size:15px;font-weight:600}.set .best{grid-column:1/-1;margin:-2px 0 2px 69px}
+.goalrow{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:4px 12px;align-items:baseline;margin-top:16px}.goalrow b{font:700 22px/1.1 var(--num);font-variant-numeric:tabular-nums}.goalrow small{font-size:15px;font-weight:500;color:var(--mute)}.barline{grid-column:1/-1;background:var(--fill);border-radius:7px}.barline i{display:block;height:12px;border-radius:7px;background:var(--tint)}.goalrow .why{grid-column:1/-1}
+.card>details{margin-top:0}.rec b,.line2 b{display:block;color:var(--ink);font-size:18px;font-weight:600;line-height:1.25}.rec small,.line2 small{display:block;color:var(--mute);font-size:14px;font-weight:400;margin-top:2px}
+ol{margin:6px 0 0;padding-left:24px}li{margin:8px 0}.tipbox{background:var(--soft);border-radius:16px;padding:12px 14px;font-size:15px}
+.step{display:grid;grid-template-columns:minmax(0,1fr) 48px 36px 48px;gap:6px;align-items:center}.step button{padding:0;font-size:22px}.step b{text-align:center;font:600 18px/1 var(--num)}
+.buy{display:grid;grid-template-columns:44px minmax(0,1fr) auto;gap:4px 12px;align-items:center;border-top:.5px solid var(--line);padding:9px 0}.buy:first-of-type{margin-top:10px}.buy .tick{width:44px;padding:0;color:var(--mute)}.buy .tick[aria-pressed=true]{color:var(--on)}.line2{background:none;text-align:left;padding:4px 0;border-radius:0}.cost{font:600 17px/1 var(--num);font-variant-numeric:tabular-nums}.have .line2 b{text-decoration:line-through;color:var(--mute)}.have .cost{color:var(--mute);font-weight:400}
+details>.next{margin-top:0}details>.next:first-of-type{margin-top:8px}

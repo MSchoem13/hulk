@@ -12,11 +12,11 @@ const DAYNAMES = E.DAYS.map(d => d[0]), OFF = Object.fromEntries(E.DAYS);
 /* ---------- Storage: this device first, then the shared database ----------
    Nothing logged is ever deleted because another copy lacks it. Copies are merged set by set. */
 const KEY = 'hulk.v1';
-let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, gear: null, events: null, food: {}, dirty: {}, draft: {}, ui: null };
+let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, gear: null, events: null, shop: null, food: {}, dirty: {}, draft: {}, ui: null };
 try { D = { ...D, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch {}
 let db = null, sync = 'Connecting…', localOk = true, saveT, flushing = false, retry = 2000, ended = false;
 let downloads = null;
-const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition', 'gear', 'events'];
+const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition', 'gear', 'events', 'shop'];
 const heard = {}; // collections whose stored copy has been read: nothing is uploaded before that
 function saveLocal() { clearTimeout(saveT); saveT = null; if (D.plan) D.ui = { tab: UI.tab, week: UI.week, day: UI.day, open: UI.open, active: UI.active, restEnd: UI.restEnd, rang: UI.rang, on: today() }; try { localStorage.setItem(KEY, JSON.stringify(D)); localOk = true; } catch { localOk = false; } }
 const saveSoon = () => { saveT ??= setTimeout(saveLocal, 250); };
@@ -48,7 +48,7 @@ async function ghSync() {
         for (const p of allPaths()) if (!seen.has(p)) D.dirty[p] ??= 1;
       }
       const more = D.plan ? await gh.handover() : null, bring = (p, v) => { if (v && absorb(p, v, false)) { D.dirty[p] = (D.dirty[p] ?? 0) + 1; changed = true; } };
-      if (more) { bring('settings/nutrition', more.nutrition); bring('settings/gear', more.gear); bring('settings/events', more.events); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
+      if (more) { bring('settings/nutrition', more.nutrition); bring('settings/gear', more.gear); bring('settings/events', more.events); bring('settings/shop', more.shop); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
       if (changed) { saveLocal(); soft(); }
       const sent = { ...D.dirty };
       if (!Object.keys(sent).length || !D.plan) break;
@@ -93,7 +93,7 @@ function setSync() {
 /** Bring in another copy of a document. Returns true if anything on screen may change. */
 function absorb(path, theirs, toUpload = true) {
   const mine = read(path), c = path.split('/')[0];
-  const byItem = c === 'food' || path === 'settings/nutrition' || path === 'settings/events';
+  const byItem = c === 'food' || path === 'settings/nutrition' || path === 'settings/events' || path === 'settings/shop';
   if (!theirs || (c === 'sessions' && !Array.isArray(theirs.sets)) || (byItem && typeof theirs.items !== 'object')) return false;
   const out = !mine ? theirs : byItem ? E.mergeFood(theirs, mine) : c === 'sessions' ? (D.dirty[path] ? E.mergeSession(mine, theirs) : E.mergeSession(theirs, mine)) : D.dirty[path] ? E.newer(mine, theirs) : E.newer(theirs, mine);
   const text = E.stable(out), changed = !mine || text !== E.stable(mine);
@@ -118,7 +118,7 @@ addEventListener('storage', e => {
   if (e.key !== KEY || !e.newValue) return;
   try {
     const o = JSON.parse(e.newValue); let changed = false;
-    for (const k of ['plan', 'nutrition', 'gear', 'events']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
+    for (const k of ['plan', 'nutrition', 'gear', 'events', 'shop']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
     for (const c of COLLS) for (const id of Object.keys(o[c] ?? {})) changed = absorb(`${c}/${id}`, o[c][id], false) || changed;
     for (const k of Object.keys(o.dirty ?? {})) if (!D.dirty[k]) dirty(k);
     if (changed) soft();
@@ -222,6 +222,10 @@ function defaults(i, n, own) {
   const same = last && last.w === i.target.weight && last.reps >= i.lo && last.reps <= i.hi;
   return { w, reps: d.reps !== undefined ? d.reps : same ? last.reps : i.lo, last };
 }
+const bestText = r => r.kind === 'weight' ? `Heaviest yet, up from ${loadText(r.ex, r.was)}` : r.kind === 'max' ? `Best estimated max yet: ${Math.round(r.now)} kg, up from ${Math.round(r.was)}` : `Most reps yet at ${loadText(r.ex, r.set.w)}, up from ${r.was}`;
+/** One line per exercise and kind: the last best of a session replaces the ones it beat on the way. */
+const bestList = rs => [...new Map(rs.map(r => [`${r.id}|${r.ex}|${r.kind}`, r])).values()];
+const bestRow = r => `<div class="next"><span>${esc(ex(r.ex).name)}<br><span class="why">${esc(bestText(r))}</span></span><b>${esc(setText(r.set))}</b></div>`;
 const gear = () => ({ bar: 20, plates: E.PLATES, bars: {}, ...D.gear }), barOf = e => gear().bars[e] ?? gear().bar;
 function setGear(o) { D.gear = { ...gear(), ...o }; put('settings/gear'); }
 function platesText(e, w) {
@@ -244,6 +248,7 @@ function setRow(i, n, own) {
   if (s && UI.open === id) q = `<div class="q"><p>Reps left on set ${n}?</p><div class="chips">${[0, 1, 2, 3, 4, 5].map(v => btn('rir', v === 5 ? '5+' : v, { ...a, 'data-v': v, 'aria-pressed': s.rir === v })).join('')}</div></div>`;
   else if (s && i.role === 'top' && s.reps === 1 && known(s.rir) && view.type === 'peak') q = `<div class="q"><p>Did the bar move fast?</p><div class="chips">${btn('fast', 'Yes, fast', { ...a, 'data-v': 1, 'aria-pressed': s.fast === true })}${btn('fast', 'No, it ground', { ...a, 'data-v': 0, 'aria-pressed': s.fast === false })}</div></div>`;
   else if (!s && view.next === id) q = `<div class="q quick"><p>Set ${n}: tap your reps left to log it</p><div class="chips">${[0, 1, 2, 3, 4, 5].map(v => btn('quick', v === 5 ? '5+' : v, { ...a, 'data-v': v, 'aria-label': `Log set ${n} with ${v === 5 ? '5 or more' : v} reps left` })).join('')}</div></div>`;
+  const rec = s && view.best?.get(s); if (rec) q = `<p class="best">${esc(bestText(rec))}</p>${q}`;
   const pw = num(w), before = n > 1 ? num((find(own, i.ex, i.role, n - 1) ? kg(find(own, i.ex, i.role, n - 1).w) : defaults(i, n - 1, own).w)) : null, load = own?.done || i.logged || (n > 1 && pw === before) ? '' : platesText(i.ex, pw);
   if (ex(i.ex).load === 'barbell' && !own?.done && !i.logged) q = `<p class="plates" id="pl|${esc(id)}"${load ? '' : ' hidden'}>${esc(load)}</p>${q}`;
   return `<div class="set${s ? ' on' : ''}"><div><b>${n}</b><small>${d.last && i.prev?.sets.some(x => x.n === n) ? esc(setText(d.last)) : ''}</small></div>
@@ -307,7 +312,7 @@ function train() {
   const v = view(), own = v.own; view.type = v.week.type; view.used = new Set(v.items.map(i => `${i.ex}|${i.role}`));
   const gated = v.items.filter(i => i.gate), has = i => own?.sets.some(s => s.ex === i.ex && s.role === i.role), items = own?.twinge && !own.done ? v.items.filter(i => !i.gate || has(i)) : v.items;
   const done = own?.sets.filter(s => s.role !== 'warmup').length ?? 0; view.prog = { done, all: own?.done ? done : Math.max(done, items.reduce((a, i) => a + i.sets + (own?.extra?.[i.key] ?? 0), 0)) };
-  view.next = upNext(items, own);
+  view.next = upNext(items, own); const bests = own?.sets.length ? E.records(D.plan, D.sessions).filter(r => r.id === sid()) : []; view.best = new Map(bests.map(r => [r.set, r]));
   let h = '';
   if (gated.length && !own?.done) h += `<section class="card"><h3>How’s your back?</h3><p class="why">${UI.day === 'Lower' ? 'Decide after the 60, 90 and 120 warm-ups.' : 'If anything twinges, skip the speed deadlift.'}</p>
     <div class="chips">${btn('back', 'Fine', { 'data-v': 0, 'aria-pressed': own?.twinge === false })}${btn('back', 'It twinged', { 'data-v': 1, 'aria-pressed': own?.twinge === true })}</div>
@@ -317,6 +322,7 @@ function train() {
   h += items.map(i => card(i, own)).join('') || (gaps.length ? '' : '<p class="empty">Nothing planned or logged for this day.</p>');
   if (gaps.length) h += `<section class="card"><h3>Not in the log</h3>${gaps.map(g => `<p style="margin-top:6px">${esc(g.item)}: ${esc(g.text.charAt(0).toLowerCase() + g.text.slice(1))}</p>`).join('')}</section>`;
   if (own?.done) {
+    if (bests.length) h += `<section class="card"><h3>New bests</h3>${bestList(bests).map(bestRow).join('')}</section>`;
     const shown = new Set(items.map(i => i.key)), lines = [own.date && `Trained ${nice(own.date)}`, own.twinge && 'Your back twinged, so the gated lifts were skipped', own.fatigue && 'Bar speed dropped or joints ached',
       ...Object.entries(own.exNotes ?? {}).filter(([k, t]) => t && !shown.has(k)).map(([k, t]) => `${ex(k.split('|')[0]).name}: ${t}`), own.notes].filter(Boolean);
     if (lines.length) h += `<section class="card"><h3>About this session</h3>${lines.map(t => `<p style="margin-top:6px;white-space:pre-line">${esc(t)}</p>`).join('')}</section>`;
@@ -345,7 +351,12 @@ function progress() {
   charts.max = { pts: tr.map(p => ({ x: p.week, y: p.v, t: `${p.week.label}: ${Math.round(p.v)} kg, from ${setText(p.set)}` })), goal, unit: 'kg' };
   charts.rir = { pts: rt.filter(p => known(p.avg)).map(p => ({ x: p.week, y: p.avg, t: `${p.week.label}: ${p.avg.toFixed(1)} left on average, ${p.blank} sets blank` })), min: 0, unit: '' };
   const gap = cur ? goal - cur.v : null;
-  return `<div class="pick">${MAINS.map(m => btn('lift', SHORT[m], { 'data-v': m, 'aria-pressed': m === l })).join('')}</div>
+  const tw = weeks().find(w => w.type === 'test' && E.toDay(w.start) + 6 >= E.toDay(today())), away = tw && E.toDay(tw.start) - E.toDay(today()), recent = bestList(E.records(D.plan, D.sessions)).slice(-8).reverse();
+  return `<section class="card"><h3>Road to test week</h3><p class="why">${!tw ? 'No test week ahead in your plan.' : away > 0 ? `Starts ${nice(tw.start, { day: 'numeric', month: 'long' })}, in ${away} ${away === 1 ? 'day' : 'days'}.` : 'This is test week.'}</p>
+      ${MAINS.map(m => { const c = E.maxTrend(D.plan, D.sessions, m).at(-1), g = D.plan.test[m][2], left = c ? g - c.v : null; return `<div class="goalrow"><span>${esc(ex(m).name)}</span><b>${c ? Math.round(c.v) : '?'} <small>/ ${fmt(g)} kg</small></b><span class="barline"><i style="width:${c ? Math.min(100, c.v / g * 100) : 0}%"></i></span><p class="why">${!c ? 'Log a set with reps left to get an estimate.' : left > .5 ? `${Math.round(left) || 1} kg to go` : 'At your goal on paper'}</p></div>`; }).join('')}
+      <p class="why" style="margin-top:12px">These are your latest estimated maxes, which run about 2 kg high on singles.</p></section>
+    <section class="card"><h3>Latest bests</h3>${recent.map(r => bestRow(r).replace('<br>', `<br><span class="why">${esc(r.date ? nice(r.date, { day: 'numeric', month: 'short' }) : r.week.label)}. </span>`)).join('') || '<p class="why">They show up here as you beat your earlier sessions.</p>'}<p class="why" style="margin-top:8px">Sets with reps left blank can’t count towards an estimated max.</p></section>
+    <h2>Each lift</h2><div class="pick">${MAINS.map(m => btn('lift', SHORT[m], { 'data-v': m, 'aria-pressed': m === l })).join('')}</div>
     <section class="card"><h3>${esc(ex(l).name)} estimated max</h3>${cur ? `<p class="big">${Math.round(cur.v)} kg</p><p class="why">${gap > 0.5 ? `${Math.round(gap)} kg short of your ${fmt(goal)} goal` : `At your ${fmt(goal)} goal on paper`}. Estimates run about 2 kg high on singles.</p>` : '<p class="why">Log a set with reps left to get an estimate.</p>'}
     <svg data-chart="max" role="img" aria-label="Estimated max by week"></svg><p class="tip" data-tip="max"></p>
     <details><summary>See the numbers</summary><table><tr><th>Week</th><th>Set</th><th>Estimate</th></tr>${tr.map(p => `<tr><td>${esc(p.week.label)}</td><td>${esc(setText(p.set))}</td><td>${Math.round(p.v)} kg</td></tr>`).join('')}</table></details></section>
@@ -448,12 +459,12 @@ function readParts() {
   return out;
 }
 const clearParts = () => { for (const k of Object.keys(UI.form)) if (k.startsWith('p-')) delete UI.form[k]; };
-function clearFood() { UI.meal = null; UI.foodMsg = null; clearParts(); for (const k of ['name', ...E.MACROS]) delete UI.form[`f-${k}`]; }
+function clearFood() { UI.meal = null; UI.added = null; UI.foodMsg = null; clearParts(); for (const k of ['name', ...E.MACROS]) delete UI.form[`f-${k}`]; }
 function readFood() {
   const bad = (k, t) => { document.getElementById(`f-${k}`).focus(); $('#foodmsg').textContent = t; return null; }, v = { name: $('#f-name').value.trim() };
   if (!v.name) return bad('name', 'Give it a name.');
-  const parts = UI.meal && nutrition().items[UI.meal].parts;
-  if (parts) { const q = readParts(); return q && { ...v, parts: Object.fromEntries(Object.entries(parts).map(([k, p]) => [k, { ...p, q: q[k] }])), ...E.partsTotal(parts, q) }; }
+  const parts = UI.meal && nutrition().items[UI.meal].parts && editParts();
+  if (parts) { const q = readParts(); if (q && !Object.values(q).some(Boolean)) { $('#ptotal').textContent = 'Keep at least one ingredient.'; return null; } return q && { ...v, parts: Object.fromEntries(Object.entries(parts).filter(([k]) => q[k]).map(([k, p]) => [k, { ...p, q: q[k] }])), ...E.partsTotal(parts, q) }; }
   for (const k of E.MACROS) { const raw = document.getElementById(`f-${k}`).value.trim(), n = num(raw); if (raw && n === null) return bad(k, 'Enter a number.'); if (n > (k === 'kcal' ? 10000 : 1000)) return bad(k, 'That looks too high. Check the number.'); v[k] = n; }
   if (v.kcal === null) { if (!E.MACROS.some(k => v[k])) return bad('kcal', 'Enter the calories, or the protein, carbs and fat.'); v.kcal = Math.round(E.macroKcal(v)); }
   return v;
@@ -467,12 +478,47 @@ function adjust() {
 }
 const portion = n => ({ 0.5: '½', 1: '1', 1.5: '1½', 2: '2', 3: '3' })[n] ?? fmt(n), grams = v => known(v) ? Math.round(v) : '?';
 function foodHead() {
+  if (UI.foodTab && UI.foodTab !== 'today') return `<div class="top" style="padding-top:22px"><div class="now"><h1>${UI.foodTab === 'shop' ? 'Shopping' : 'Recipes'}</h1><div class="glass solo">${exportBtn()}</div></div><p id="syncnow">${sync}</p></div>`;
   const d = foodDate(), t = targets().kcal, k = E.dayTotal(D.food[d]).kcal, C = 2 * Math.PI * 34, part = t ? Math.min(1, k / t) : 0;
   return `<div class="bar"><div class="glass">${btn('foodday', icon('left'), { 'data-v': -1, 'aria-label': 'Previous day' })}${btn('foodday', icon('right'), { 'data-v': 1, 'aria-label': 'Next day', disabled: d >= today() ? '' : undefined })}</div><div class="glass">${btn('foodtoday', 'Today')}${exportBtn()}</div></div>
     <div class="top"><div class="now"><div><p class="eyebrow">${d === today() ? `Today, ${nice(d)}` : nice(d)}</p><h1>Food</h1><p id="syncnow">${sync}</p></div>
     ${t ? `<div class="ring" role="img" aria-label="${Math.round(k / t * 100)}% of your calories"><svg viewBox="0 0 76 76"><circle cx="38" cy="38" r="34"/>${part ? `<circle cx="38" cy="38" r="34" stroke-dasharray="${C * part} ${C}"/>` : ''}</svg><span>${Math.round(k / t * 100)}%</span></div>` : ''}</div></div>`;
 }
-function foodView() {
+const pantry = () => D.shop?.items ?? {}, how = id => pantry()[`how:${id}`] ?? {}, counts = () => Object.fromEntries(meals().map(m => [m.id, how(m.id).n ?? 0]));
+const money = v => `${D.shop?.cur ?? ''}${v.toLocaleString('en-GB', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+const amount = (q, unit) => unit === 'g' ? (q >= 1000 ? `${fmt(q / 1000)} kg` : `${fmt(Math.round(q * 10) / 10)} g`) : unit === 'ml' ? (q >= 1000 ? `${fmt(q / 1000)} litres` : `${fmt(Math.round(q * 10) / 10)} ml`) : `${fmt(Math.round(q * 10) / 10)}${unit === 'whole' || !unit ? '' : ` ${unit}${q > 1 && !unit.endsWith('s') ? 's' : ''}`}`;
+const packText = x => !known(x.packs) ? amount(x.q, x.unit) : pantry()[x.k].pack === 1 ? fmt(x.packs) : `${x.packs} × ${amount(pantry()[x.k].pack, x.unit)}`;
+const foodPick = () => `<div class="pick">${[['today', 'Log'], ['recipes', 'Recipes'], ['shop', 'Shopping']].map(([v, t]) => btn('foodtab', t, { 'data-v': v, 'aria-pressed': (UI.foodTab ?? 'today') === v })).join('')}</div>`;
+const foodView = () => foodPick() + (UI.foodTab === 'recipes' ? recipesView() : UI.foodTab === 'shop' ? shopView() : foodDay());
+function recipesView() {
+  const ms = meals().filter(m => m.parts), n = UI.scale ?? 1, all = ms.reduce((t, m) => ({ kcal: t.kcal + m.kcal, protein: t.protein + m.protein, cost: t.cost + E.mealCost(m.parts, pantry()) }), { kcal: 0, protein: 0, cost: 0 });
+  if (!ms.length) return '<p class="empty">Meals with ingredients show up here as recipes.</p>';
+  return `<section class="card"><h3>One of each</h3><p class="why">${whole(all.kcal)} kcal, ${whole(all.protein)} g protein${all.cost ? `, ${money(all.cost)} of food` : ''}</p><p class="why" style="margin-top:12px">Show amounts for</p><div class="chips" style="margin-top:6px">${[1, 3, 7].map(v => btn('scale', `${v} ${v === 1 ? 'portion' : 'portions'}`, { 'data-v': v, 'aria-pressed': v === n })).join('')}</div></section>
+    ${ms.map(m => { const h = how(m.id), cost = E.mealCost(m.parts, pantry()); return `<section class="card"><details data-keep="${esc(m.id)}"${UI.recipe === m.id ? ' open' : ''}><summary class="rec"><span><b>${esc(m.name)}</b><small>${whole(m.kcal)} kcal, ${grams(m.protein)} g protein${cost ? `, ${money(cost)}` : ''}</small></span></summary>
+      ${Object.entries(m.parts).map(([, p]) => `<div class="next"><span>${esc(p.name)}</span><b>${esc(amount(p.q * n, p.unit))}</b></div>`).join('')}
+      <p class="why">${partsText(E.partsTotal(Object.fromEntries(Object.entries(m.parts).map(([k, p]) => [k, { ...p, q: p.q * n }]))))}${n > 1 ? ` for ${n} portions` : ''}</p>
+      ${h.method?.length ? `<h3>Method</h3><ol>${h.method.map(t => `<li>${esc(t)}</li>`).join('')}</ol>` : ''}${h.tip ? `<p class="tipbox">${esc(h.tip)}</p>` : ''}
+      <div class="chips">${btn('recedit', 'Change ingredients', { 'data-k': m.id })}${btn('reccopy', 'Copy ingredients', { 'data-k': m.id })}</div><p class="tip" data-copied="${esc(m.id)}" role="status"></p></details></section>`; }).join('')}
+    ${(D.shop?.notes ?? []).map(x => `<section class="card"><details><summary><span>${esc(x.title)}</span></summary><p>${esc(x.text)}</p></details></section>`).join('')}`;
+}
+const shopList = () => E.shopping(meals(), counts(), pantry());
+function shopView() {
+  const ms = meals().filter(m => m.parts), c = counts(), list = shopList(), have = x => pantry()[x.k]?.have, pay = list.reduce((t, x) => t + (have(x) ? 0 : x.cost ?? 0), 0), eat = ms.reduce((t, m) => t + c[m.id] * E.mealCost(m.parts, pantry()), 0);
+  if (!ms.length) return '<p class="empty">Save meals with ingredients first, and their shopping list shows up here.</p>';
+  return `<section class="card"><p class="why">To pay at the till</p><p class="big">${money(pay)}</p><p class="why">${money(eat)} worth of food you’ll eat. Packs are rounded up.</p>
+      <p class="why" style="margin-top:12px">Shop for</p><div class="chips" style="margin-top:6px">${[7, 14, 30].map(v => btn('shopdays', `${v} days`, { 'data-v': v, 'aria-pressed': ms.every(m => c[m.id] === v) })).join('')}</div>
+      <details data-keep="portions"${UI.recipe === 'portions' ? ' open' : ''}><summary><span>Portions of each meal</span></summary>${ms.map(m => `<div class="step"><span>${esc(m.name)}</span>${btn('por', '−', { 'data-k': m.id, 'data-v': -1, 'aria-label': `Fewer portions of ${m.name}`, disabled: c[m.id] ? undefined : '' })}<b>${c[m.id]}</b>${btn('por', '+', { 'data-k': m.id, 'data-v': 1, 'aria-label': `More portions of ${m.name}` })}</div>`).join('')}</details></section>
+    <section class="card"><div class="head2"><h3>Shopping list</h3>${list.some(have) ? btn('untick', 'Untick all', { class: 'plain' }) : ''}</div><p class="why">Tick what you already have to take it off the bill.</p>
+      ${list.map(x => { const i = pantry()[x.k] ?? {}, link = /^https:\/\//.test(i.compare ?? '') ? i.compare : null; return `<div class="buy${have(x) ? ' have' : ''}">${btn('have', icon('check'), { 'data-k': x.k, class: 'tick', 'aria-pressed': !!have(x), 'aria-label': `I have ${x.name}`, disabled: pantry()[x.k] ? undefined : '' })}
+        ${btn('buyopen', `<b>${esc(x.name)}</b><small>${esc(packText(x))}</small>`, { 'data-k': x.k, class: 'line2', 'aria-expanded': UI.buy === x.k })}<span class="cost">${have(x) ? 'Have it' : known(x.cost) ? money(x.cost) : ''}</span>
+        ${UI.buy === x.k ? `<div class="q"><p>You need ${esc(amount(x.q, x.unit))}.${i.note ? ` Price: ${esc(i.note)}.` : ''}</p>${i.pack ? `<label style="margin-top:8px">Price for ${esc(i.pack === 1 ? 'one' : amount(i.pack, x.unit))}<input data-c="price" data-k="${esc(x.k)}" inputmode="decimal" autocomplete="off" value="${known(i.price) ? fmt(i.price) : ''}"></label>` : ''}
+          <label style="margin-top:8px">Use something else in every meal<select data-c="instead" data-k="${esc(x.k)}">${opts([['', 'Keep this'], ...foods().filter(f => f.id !== x.k && f.unit === x.unit).map(f => [f.id, f.name])], '')}</select></label>${link ? `<p style="margin-top:10px"><a href="${esc(link)}" target="_blank" rel="noopener noreferrer">Compare shops</a></p>` : ''}</div>` : ''}</div>`; }).join('') || '<p class="why" style="margin-top:10px">Your list is empty. Choose how many days to shop for.</p>'}
+      <div class="chips">${btn('copyshop', 'Copy shopping list', { class: 'go', disabled: list.length ? undefined : '' })}</div><p class="tip" id="xmsg" role="status"></p></section>`;
+}
+const foods = () => E.eaten(D.shop).filter(v => !v.id.startsWith('how:')).sort((a, b) => a.name.localeCompare(b.name)), asPart = (f, q) => ({ name: f.name, unit: f.unit, q, ...Object.fromEntries(E.MACROS.map(k => [k, f[k] ?? 0])) });
+function setShop(id, o) { const s = D.shop ??= { items: {} }; s.items[id] = { made: now(), ...s.items[id], ...o, gone: undefined, at: now() }; put('settings/shop'); }
+const editParts = () => ({ ...D.nutrition.items[UI.meal].parts, ...UI.added });
+function foodDay() {
   const d = foodDate(), T = targets(), sum = E.dayTotal(D.food[d]), list = eatenOn(d), ms = meals(), a = { 'data-d': d }, left = known(T.kcal) ? T.kcal - sum.kcal : null;
   const before = Object.values(D.food).filter(f => f.date < d && E.eaten(f).length).map(f => f.date).sort().at(-1), parts = E.macroKcal(T), full = [T.protein, T.carbs, T.fat].every(known), gap = parts - T.kcal, clash = full && T.kcal && Math.abs(gap) > T.kcal * .03;
   const iw = E.intake(D.food, today(), targets().kcal), bw = E.bodyweight(Object.values(D.checkins).filter(x => !x.gone)).weeks, wk = [...new Set([...iw, ...bw].map(w => w.d))].sort((x, y) => y - x).slice(0, 8);
@@ -489,7 +535,7 @@ function foodView() {
         : btn('eat', `${info}<i class="${n ? 'n' : 'plus'}">${n ? `×${portion(n)}` : '+'}</i>`, { ...a, 'data-k': m.id, class: 'meal', 'aria-label': `Log ${m.name}${n ? `, logged ${fmt(n)} so far` : ''}` }); }).join('') : '<p class="why">Save each regular meal once below, then log it here with one tap.</p>'}</section>
     ${list.length ? `<section class="card"><h3>${d === today() ? 'Eaten today' : 'Eaten'}</h3>${list.map(v => `<div class="ate">${btn('entry', `<span>${esc(v.name)}${v.n === 1 ? '' : ` <span class="badge">×${portion(v.n)}</span>`}</span><b>${whole((v.kcal ?? 0) * v.n)}</b>`, { 'data-k': v.id, class: 'line', 'aria-expanded': UI.entry === v.id })}${UI.entry === v.id ? `<div class="q"><p>How many portions?</p><div class="chips">${[.5, 1, 1.5, 2, 3].map(n => btn('portion', portion(n), { ...a, 'data-k': v.id, 'data-v': n, 'aria-pressed': v.n === n })).join('')}</div>${v.q && D.nutrition?.items[v.meal]?.parts ? `<p style="margin-top:12px">Amounts in one portion</p>${partsBox(D.nutrition.items[v.meal].parts, v.q)}` : ''}<div class="chips">${v.q && D.nutrition?.items[v.meal]?.parts ? btn('amounts', 'Save amounts', { ...a, 'data-k': v.id }) : ''}${btn('uneat', 'Remove', { ...a, 'data-k': v.id })}</div></div>` : ''}</div>`).join('')}</section>` : ''}
     <section class="card"><h3>${UI.meal ? 'Change this meal' : ms.length ? 'Something else' : 'Add a meal'}</h3><label style="margin-top:8px">Name<input id="f-name" data-form autocomplete="off" value="${esc(field('f-name'))}"></label>
-      ${UI.meal && D.nutrition.items[UI.meal].parts ? partsBox(D.nutrition.items[UI.meal].parts) : `<div class="two" style="margin-top:8px">${inputs.map(([k, n]) => `<label>${n}<input id="f-${k}" data-form inputmode="decimal" autocomplete="off" value="${esc(field(`f-${k}`))}"></label>`).join('')}</div>`}
+      ${UI.meal && D.nutrition.items[UI.meal].parts ? partsBox(editParts()) + (foods().length ? `<label style="margin-top:12px">Add an ingredient<select data-c="partadd">${opts([['', 'Choose…'], ...foods().filter(f => !editParts()[f.id]).map(f => [f.id, f.name])], '')}</select></label><p class="why" style="margin-top:8px">Set an amount to 0 to take that ingredient out.</p>` : '') : `<div class="two" style="margin-top:8px">${inputs.map(([k, n]) => `<label>${n}<input id="f-${k}" data-form inputmode="decimal" autocomplete="off" value="${esc(field(`f-${k}`))}"></label>`).join('')}</div>`}
       <p class="why" style="margin-top:8px">${UI.meal ? 'Days you already logged keep the old numbers.' : 'Leave calories blank to work them out from the rest.'}</p><p class="ask" id="foodmsg" role="status"></p>
       <div class="chips">${UI.meal ? btn('mealsave', 'Save changes', { class: 'go' }) + btn('mealcancel', 'Cancel') : btn('mealsave', 'Save as a meal', { class: 'go' }) + btn('foodlog', 'Log it once', a)}</div></section>
     <section class="card"><h3>Weekly weight and intake</h3><p class="why">Your target gain is 0.25 to 0.5 kg a week.</p>${adjust()}
@@ -622,7 +668,7 @@ const A = {
   },
   evdel(d) { if (sure(d.k)) { Object.assign(D.events.items[d.k], { gone: true, at: now() }); put('settings/events'); } },
   update: () => { useUpdate(); return false; },
-  tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'plan') { UI.calDay = null; UI.month = null; } if (d.v === 'food') { UI.foodDate = null; UI.entry = null; } render(true); return false; },
+  tab: d => { UI.tab = d.v; UI.sure = null; UI.foodMsg = null; if (d.v === 'plan') { UI.calDay = null; UI.month = null; } if (d.v === 'food') { UI.foodTab = 'today'; UI.foodDate = null; UI.entry = null; } render(true); return false; },
   today: () => { goToday(); render(true); return false; },
   week: d => { const ws = weeks(), i = ws.findIndex(w => w.id === UI.week) + +d.v; if (ws[i]) UI.week = ws[i].id; UI.open = null; render(true); return false; },
   day: d => { UI.day = d.v; UI.open = null; render(true); return false; },
@@ -680,6 +726,12 @@ const A = {
   mealedit(d) { const m = nutrition().items[d.k]; clearFood(); UI.entry = null; UI.meal = d.k; for (const k of ['name', ...E.MACROS]) UI.form[`f-${k}`] = String(m[k] ?? ''); UI.sure = null; render(); document.getElementById('f-name').closest('.card').scrollIntoView({ block: 'start' }); return false; },
   mealcancel: () => clearFood(),
   mealdel(d) { if (sure(d.k)) { Object.assign(nutrition().items[d.k], { gone: true, at: now() }); put('settings/nutrition'); if (UI.meal === d.k) clearFood(); } },
+  foodtab: d => { UI.foodTab = d.v; UI.buy = null; UI.entry = null; if (UI.meal) clearFood(); clearParts(); render(true); return false; }, scale: d => { UI.scale = +d.v; }, buyopen: d => { UI.buy = UI.buy === d.k ? null : d.k; },
+  recedit: d => { UI.foodTab = 'today'; A.mealedit(d); return false; },
+  reccopy(d) { const m = nutrition().items[d.k], n = UI.scale ?? 1, el = document.querySelector(`[data-copied="${CSS.escape(d.k)}"]`); navigator.clipboard.writeText(`${m.name}\n${Object.values(m.parts).map(p => `${p.name}: ${amount(p.q * n, p.unit)}`).join('\n')}`).then(() => { el.textContent = 'Copied.'; }, () => { el.textContent = 'Copying was blocked.'; }); return false; },
+  shopdays: d => { for (const m of meals()) if (m.parts) setShop(`how:${m.id}`, { n: +d.v }); }, por: d => { setShop(`how:${d.k}`, { n: Math.max(0, (how(d.k).n ?? 0) + +d.v) }); },
+  have: d => { setShop(d.k, { have: !pantry()[d.k].have }); }, untick: () => { for (const f of foods()) if (f.have) setShop(f.id, { have: false }); },
+  copyshop() { const l = shopList().filter(x => !pantry()[x.k]?.have); return copy(`${l.map(x => `${x.name}: ${packText(x)}${known(x.cost) ? `, ${money(x.cost)}` : ''}`).join('\n')}\nTotal: ${money(l.reduce((t, x) => t + (x.cost ?? 0), 0))}`); },
   editmeals: () => { UI.editMeals = !UI.editMeals; UI.sure = null; }, edittargets: () => { UI.editTargets = !UI.editTargets; },
   backup() { downloads.save({ filename: `hulk-backup-${today()}.json`, data: backupText() }).then(() => say('Backup saved.'), () => say('Not saved.')); return false; }, copybackup: () => copy(backupText()),
   copymd: () => copy(exportText()), copycsv: () => copy(exportText(true)),
@@ -694,11 +746,11 @@ function attempt(d, reps) {
   record(i, n, { w, reps, rir: null, test: true }); if (reps && n < 4) startRest(240);
 }
 document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|quick|copy|finish|made|miss|cisave|evsave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
-document.addEventListener('toggle', e => { const t = e.target; if (t.dataset?.blk && t.open) UI.blk = t.dataset.blk; }, true);
+document.addEventListener('toggle', e => { const t = e.target; if (t.dataset?.blk && t.open) UI.blk = t.dataset.blk; if (t.dataset?.keep) { if (t.open) UI.recipe = t.dataset.keep; else if (UI.recipe === t.dataset.keep) UI.recipe = null; } }, true);
 document.addEventListener('focusin', e => { if (e.target.dataset?.i) { e.target.select(); if (e.target.dataset.k !== UI.active) { UI.active = e.target.dataset.k; soft(); } } });
 document.addEventListener('input', e => {
   const { i: f, k, n } = e.target.dataset;
-  if ('form' in e.target.dataset) { UI.form[e.target.id] = e.target.value; if (e.target.dataset.part) { const m = D.nutrition.items[UI.meal ?? D.food[foodDate()]?.items[UI.entry]?.meal]; $('#ptotal').textContent = partsText(E.partsTotal(m.parts, { ...(UI.meal ? {} : D.food[foodDate()].items[UI.entry].q), ...typedParts() })); } return; }
+  if ('form' in e.target.dataset) { UI.form[e.target.id] = e.target.value; if (e.target.dataset.part) { const m = D.nutrition.items[UI.meal ?? D.food[foodDate()]?.items[UI.entry]?.meal]; $('#ptotal').textContent = partsText(E.partsTotal(UI.meal ? editParts() : m.parts, { ...(UI.meal ? {} : D.food[foodDate()].items[UI.entry].q), ...typedParts() })); } return; }
   if (e.target.id === 'notes') { const s = session(); s.notes = e.target.value; put(`sessions/${s.id}`); return; }
   if (!f) return;
   if (f === 'w') { const p = document.getElementById(`pl|${k}|${n}`), i = itemBy(k); if (p && i) { p.textContent = platesText(i.ex, num(e.target.value)); p.hidden = !p.textContent; } }
@@ -711,6 +763,13 @@ const C = {
   pin(el, k) { const b = weekOf(UI.week).block, t = D.plan.templates[b.template ?? b.id]?.[UI.day]?.find(i => `${i.ex}|${i.role}` === k); if (!t) return; t.pins = { ...t.pins }; const v = num(el.value); if (v === null) delete t.pins[UI.week]; else t.pins[UI.week] = v; savePlan(); },
   note(el, k) { const s = session(); s.exNotes = { ...s.exNotes, [k]: el.value.trim() }; saveSession(s); },
   notes() { return false; }, fatigue(el) { const s = session(); s.fatigue = el.checked; saveSession(s); return false; },
+  price(el, k) { const v = num(el.value); if (v === null || v > 100000) return; setShop(k, { price: v, note: 'yours' }); },
+  partadd(el) { const f = foods().find(f => f.id === el.value); if (f) UI.added = { ...UI.added, [f.id]: asPart(f, f.unit === 'g' || f.unit === 'ml' ? 50 : 1) }; },
+  instead(el, k) {
+    const f = foods().find(f => f.id === el.value); if (!f) return;
+    for (const m of meals()) if (m.parts?.[k]) { const parts = {}, q = m.parts[k].q; for (const [x, p] of Object.entries(m.parts)) { const id = x === k ? f.id : x; parts[id] = id === f.id ? asPart(f, (parts[id]?.q ?? 0) + (x === k ? q : p.q)) : p; } Object.assign(nutrition().items[m.id], { parts, ...E.partsTotal(parts), at: now() }); }
+    UI.buy = null; put('settings/nutrition');
+  },
   bar(el, k) { const v = num(el.value); if (v === null || v > 60) return; if (k) { const bars = { ...gear().bars, [k]: v }; if (v === gear().bar) delete bars[k]; setGear({ bars }); } else setGear({ bar: v }); },
   goal(el, k) { const v = num(el.value); if (v) { D.plan.test[k] = E.attemptsFor(v, ex(k).region); savePlan(); } },
   target(el, k) { const v = num(el.value); if (v === null && el.value.trim()) return false; if (v > (k === 'kcal' ? 15000 : 2000)) return false; setTargets({ [k]: v, ...(k === 'kcal' ? { since: today() } : {}) }); },

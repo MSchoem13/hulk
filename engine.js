@@ -390,3 +390,31 @@ export function monthDays(month) {
   for (let d = a - ((a + 3) % 7); d < end || out.length % 7; d++) out.push(fromDay(d));
   return out;
 }
+
+/* ---------- New bests ---------- */
+/** Every set that beat all earlier sessions, in training order. An exercise's first session sets the mark, so it holds none.
+    weight: heaviest yet. max: best estimated max yet (main lifts, sets with reps left only). reps: most reps yet at a weight used before. */
+export function records(plan, sessions) {
+  const best = new Map(), out = [];
+  for (const h of ordered(plan, sessions)) {
+    const met = new Set();
+    for (const s of h.s.sets) {
+      if (s.role === 'warmup' || !(s.reps > 0) || !known(s.w) || /speed/.test(s.ex)) continue;
+      if (!best.has(s.ex)) { best.set(s.ex, { w: -1, max: 0, reps: new Map() }); met.add(s.ex); }
+      const b = best.get(s.ex), v = plan.exercises[s.ex]?.tier === 'main' ? setMax(s) : null, atLeast = Math.max(0, ...[...b.reps].filter(([w]) => w >= s.w).map(([, r]) => r));
+      const kind = met.has(s.ex) ? null : s.w > b.w ? 'weight' : v && b.max && v > b.max + .5 ? 'max' : s.unit !== 'm' && b.reps.has(s.w) && s.reps > atLeast ? 'reps' : null;
+      if (kind) out.push({ id: h.s.id, week: h.week, day: h.s.day, date: h.s.date ?? null, set: s, ex: s.ex, kind, now: kind === 'weight' ? s.w : kind === 'max' ? v : s.reps, was: kind === 'weight' ? b.w : kind === 'max' ? b.max : atLeast });
+      b.w = Math.max(b.w, s.w); b.max = Math.max(b.max, v ?? 0); b.reps.set(s.w, Math.max(b.reps.get(s.w) ?? 0, s.reps));
+    }
+  }
+  return out;
+}
+
+/* ---------- Shopping ---------- */
+/** What to buy for `counts` portions of each meal, in whole packs. Ingredients with no pack size are listed without a price. */
+export function shopping(meals, counts, pantry) {
+  const need = new Map();
+  for (const m of meals) for (const [k, p] of Object.entries(m.parts ?? {})) if (counts[m.id] > 0 && p.q > 0) need.set(k, { k, p, q: (need.get(k)?.q ?? 0) + p.q * counts[m.id] });
+  return [...need.values()].map(({ k, p, q }) => { const i = pantry[k], packs = i?.pack ? Math.ceil(q / i.pack - 1e-9) : null; return { k, name: i?.name ?? p.name, unit: p.unit, q, packs, cost: known(packs) && known(i.price) ? packs * i.price : null }; });
+}
+export const mealCost = (parts, pantry) => Object.entries(parts ?? {}).reduce((t, [k, p]) => t + (pantry[k]?.pack ? p.q * (pantry[k].price ?? 0) / pantry[k].pack : 0), 0);
