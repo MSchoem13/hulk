@@ -12,13 +12,13 @@ const DAYNAMES = E.DAYS.map(d => d[0]), OFF = Object.fromEntries(E.DAYS);
 /* ---------- Storage: this device first, then the shared database ----------
    Nothing logged is ever deleted because another copy lacks it. Copies are merged set by set. */
 const KEY = 'hulk.v1';
-let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, food: {}, dirty: {}, draft: {}, ui: null };
+let D = { plan: null, gaps: null, sessions: {}, checkins: {}, nutrition: null, gear: null, food: {}, dirty: {}, draft: {}, ui: null };
 try { D = { ...D, ...JSON.parse(localStorage.getItem(KEY) || '{}') }; } catch {}
 let db = null, sync = 'Connecting…', localOk = true, saveT, flushing = false, retry = 2000, ended = false;
 let downloads = null;
-const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition'];
+const COLLS = ['sessions', 'checkins', 'food'], SINGLES = ['plan', 'gaps', 'nutrition', 'gear'];
 const heard = {}; // collections whose stored copy has been read: nothing is uploaded before that
-function saveLocal() { clearTimeout(saveT); saveT = null; if (D.plan) D.ui = { tab: UI.tab, week: UI.week, day: UI.day, open: UI.open, restEnd: UI.restEnd, rang: UI.rang, on: today() }; try { localStorage.setItem(KEY, JSON.stringify(D)); localOk = true; } catch { localOk = false; } }
+function saveLocal() { clearTimeout(saveT); saveT = null; if (D.plan) D.ui = { tab: UI.tab, week: UI.week, day: UI.day, open: UI.open, active: UI.active, restEnd: UI.restEnd, rang: UI.rang, on: today() }; try { localStorage.setItem(KEY, JSON.stringify(D)); localOk = true; } catch { localOk = false; } }
 const saveSoon = () => { saveT ??= setTimeout(saveLocal, 250); };
 addEventListener('pagehide', saveLocal);
 document.addEventListener('visibilitychange', () => {
@@ -48,7 +48,7 @@ async function ghSync() {
         for (const p of allPaths()) if (!seen.has(p)) D.dirty[p] ??= 1;
       }
       const more = D.plan ? await gh.handover() : null, bring = (p, v) => { if (v && absorb(p, v, false)) { D.dirty[p] = (D.dirty[p] ?? 0) + 1; changed = true; } };
-      if (more) { bring('settings/nutrition', more.nutrition); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
+      if (more) { bring('settings/nutrition', more.nutrition); bring('settings/gear', more.gear); for (const c of ['food', 'checkins']) for (const [id, v] of Object.entries(more[c] ?? {})) bring(`${c}/${id}`, v); }
       if (changed) { saveLocal(); soft(); }
       const sent = { ...D.dirty };
       if (!Object.keys(sent).length || !D.plan) break;
@@ -118,7 +118,7 @@ addEventListener('storage', e => {
   if (e.key !== KEY || !e.newValue) return;
   try {
     const o = JSON.parse(e.newValue); let changed = false;
-    for (const k of ['plan', 'nutrition']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
+    for (const k of ['plan', 'nutrition', 'gear']) if (o[k]) changed = absorb(`settings/${k}`, o[k], false) || changed;
     for (const c of COLLS) for (const id of Object.keys(o[c] ?? {})) changed = absorb(`${c}/${id}`, o[c][id], false) || changed;
     for (const k of Object.keys(o.dirty ?? {})) if (!D.dirty[k]) dirty(k);
     if (changed) soft();
@@ -222,12 +222,30 @@ function defaults(i, n, own) {
   const same = last && last.w === i.target.weight && last.reps >= i.lo && last.reps <= i.hi;
   return { w, reps: d.reps !== undefined ? d.reps : same ? last.reps : i.lo, last };
 }
+const gear = () => ({ bar: 20, plates: E.PLATES, bars: {}, ...D.gear }), barOf = e => gear().bars[e] ?? gear().bar;
+function setGear(o) { D.gear = { ...gear(), ...o }; put('settings/gear'); }
+function platesText(e, w) {
+  if (ex(e).load !== 'barbell' || !known(w)) return '';
+  const l = E.plateLoad(w, barOf(e), gear().plates); if (!l) return `Lighter than the ${fmt(barOf(e))} kg bar`;
+  const each = [...new Set(l.side)].map(p => { const n = l.side.filter(x => x === p).length; return `${n > 1 ? `${n}×` : ''}${fmt(p)}`; }).join(' + ');
+  return `${l.side.length ? `${each} a side` : 'Just the bar'}${l.exact ? '' : `, which makes ${fmt(l.total)} kg. Your plates can’t make ${fmt(w)}`}`;
+}
+const nextSet = (i, own) => { const n = i.sets + (own?.extra?.[i.key] ?? 0); for (let x = 1; x <= n; x++) if (!find(own, i.ex, i.role, x)) return x; return null; };
+/** The set that gets the one-tap buttons: the next one in the exercise being done, else in the next unfinished exercise. */
+function upNext(items, own) {
+  if (own?.done || UI.open || !(own?.sets.length || (E.toDay(today()) - E.toDay(weekOf(UI.week).start)) >= 0 && (E.toDay(today()) - E.toDay(weekOf(UI.week).start)) < 7)) return null;
+  const can = i => !i.logged && i.unit !== 'm' && i.role !== 'test' && i.role !== 'warmonly' && nextSet(i, own), at = items.findIndex(i => i.key === UI.active);
+  const i = [...items.slice(Math.max(0, at)), ...items.slice(0, Math.max(0, at))].find(can); return i ? `${i.key}|${nextSet(i, own)}` : null;
+}
 function setRow(i, n, own) {
   const s = find(own, i.ex, i.role, n), d = defaults(i, n, own), id = `${i.key}|${n}`, a = { 'data-k': i.key, 'data-n': n };
   const w = s ? kg(s.w) : d.w, reps = s ? s.reps : d.reps;
   let q = '';
   if (s && UI.open === id) q = `<div class="q"><p>Reps left on set ${n}?</p><div class="chips">${[0, 1, 2, 3, 4, 5].map(v => btn('rir', v === 5 ? '5+' : v, { ...a, 'data-v': v, 'aria-pressed': s.rir === v })).join('')}</div></div>`;
   else if (s && i.role === 'top' && s.reps === 1 && known(s.rir) && view.type === 'peak') q = `<div class="q"><p>Did the bar move fast?</p><div class="chips">${btn('fast', 'Yes, fast', { ...a, 'data-v': 1, 'aria-pressed': s.fast === true })}${btn('fast', 'No, it ground', { ...a, 'data-v': 0, 'aria-pressed': s.fast === false })}</div></div>`;
+  else if (!s && view.next === id) q = `<div class="q quick"><p>Set ${n}: tap your reps left to log it</p><div class="chips">${[0, 1, 2, 3, 4, 5].map(v => btn('quick', v === 5 ? '5+' : v, { ...a, 'data-v': v, 'aria-label': `Log set ${n} with ${v === 5 ? '5 or more' : v} reps left` })).join('')}</div></div>`;
+  const pw = num(w), before = n > 1 ? num((find(own, i.ex, i.role, n - 1) ? kg(find(own, i.ex, i.role, n - 1).w) : defaults(i, n - 1, own).w)) : null, load = own?.done || i.logged || (n > 1 && pw === before) ? '' : platesText(i.ex, pw);
+  if (ex(i.ex).load === 'barbell' && !own?.done && !i.logged) q = `<p class="plates" id="pl|${esc(id)}"${load ? '' : ' hidden'}>${esc(load)}</p>${q}`;
   return `<div class="set${s ? ' on' : ''}"><div><b>${n}</b><small>${d.last && i.prev?.sets.some(x => x.n === n) ? esc(setText(d.last)) : ''}</small></div>
     <input id="w|${esc(id)}" data-i="w" data-k="${esc(i.key)}" data-n="${n}" inputmode="decimal" autocomplete="off" aria-label="Set ${n} weight in kg" value="${esc(w)}">
     <input id="r|${esc(id)}" data-i="reps" data-k="${esc(i.key)}" data-n="${n}" inputmode="numeric" autocomplete="off" aria-label="Set ${n} ${i.unit === 'm' ? 'metres' : 'reps'}" value="${esc(reps)}">
@@ -240,7 +258,7 @@ function warmups(i, own) {
   if (own?.done) { const w = i.role === 'backoff' && own.sets.some(s => s.ex === i.ex && s.role === 'top') ? [] : warm(own, i.ex); return w.length ? `<p class="mute" style="margin-top:10px">Warm-up: ${esc(list(w))}</p>` : ''; }
   if (!i.warm?.length) return '';
   const last = warm(D.sessions[i.prev?.id], i.ex);
-  return `<p class="mute" style="margin-top:10px">Warm-up</p><div class="chips">${i.warm.map(([w, r], x) => btn('warm', `${fmt(w)}×${r}`, { 'data-k': i.key, 'data-n': x + 1, 'aria-pressed': !!find(own, i.ex, 'warmup', x + 1) })).join('')}</div>${last.length ? `<p class="mute" style="margin-top:6px">Last time: ${esc(list(last))}</p>` : ''}`;
+  return `<p class="mute" style="margin-top:10px">Warm-up</p><div class="chips">${i.warm.map(([w, r], x) => btn('warm', `${fmt(w)}×${r}`, { 'data-k': i.key, 'data-n': x + 1, 'aria-pressed': !!find(own, i.ex, 'warmup', x + 1) })).join('')}</div>${(() => { const x = own?.sets.some(s => s.ex === i.ex && s.role !== 'warmup') ? -1 : i.warm.findIndex((_, x) => !find(own, i.ex, 'warmup', x + 1)), t = x < 0 ? '' : platesText(i.ex, i.warm[x][0]); return t ? `<p class="plates">${fmt(i.warm[x][0])} kg: ${esc(t.charAt(0).toLowerCase() + t.slice(1))}</p>` : ''; })()}${last.length ? `<p class="mute" style="margin-top:6px">Last time: ${esc(list(last))}</p>` : ''}`;
 }
 function card(i, own) {
   const e = ex(i.ex), log = own?.sets.filter(s => s.ex === i.ex && s.role === i.role) ?? [];
@@ -261,6 +279,7 @@ function card(i, own) {
     ${i.logged || own?.done || UI.more !== i.key ? '' : `<div class="panel">
       <label>Swap for today<select data-c="swap" data-k="${esc(i.key)}">${exOpts(i.ex, x => x === i.ex || x === i.planned || !view.used.has(`${x}|${i.role}`))}</select></label>
       <label>Target weight this week (blank lets the rules decide)<input data-c="pin" data-k="${esc(i.key)}" inputmode="decimal" value="${i.target.action === 'plan' ? kg(i.target.weight) : ''}"></label>
+      ${e.load === 'barbell' ? `<label>Bar weight in kg for this lift<input data-c="bar" data-k="${esc(i.ex)}" inputmode="decimal" value="${fmt(barOf(i.ex))}"></label>` : ''}
       <label>Note on this exercise<input data-c="note" data-k="${esc(i.key)}" value="${esc(own?.exNotes?.[i.key])}"></label></div>`}
     ${own?.exNotes?.[i.key] ? `<p class="mute">Note: ${esc(own.exNotes[i.key])}</p>` : ''}</section>`;
 }
@@ -288,6 +307,7 @@ function train() {
   const v = view(), own = v.own; view.type = v.week.type; view.used = new Set(v.items.map(i => `${i.ex}|${i.role}`));
   const gated = v.items.filter(i => i.gate), has = i => own?.sets.some(s => s.ex === i.ex && s.role === i.role), items = own?.twinge && !own.done ? v.items.filter(i => !i.gate || has(i)) : v.items;
   const done = own?.sets.filter(s => s.role !== 'warmup').length ?? 0; view.prog = { done, all: own?.done ? done : Math.max(done, items.reduce((a, i) => a + i.sets + (own?.extra?.[i.key] ?? 0), 0)) };
+  view.next = upNext(items, own);
   let h = '';
   if (gated.length && !own?.done) h += `<section class="card"><h3>How’s your back?</h3><p class="why">${UI.day === 'Lower' ? 'Decide after the 60, 90 and 120 warm-ups.' : 'If anything twinges, skip the speed deadlift.'}</p>
     <div class="chips">${btn('back', 'Fine', { 'data-v': 0, 'aria-pressed': own?.twinge === false })}${btn('back', 'It twinged', { 'data-v': 1, 'aria-pressed': own?.twinge === true })}</div>
@@ -376,6 +396,9 @@ function planView() {
         <div class="nums">${[['sets', 'Sets'], ['lo', i.unit === 'm' ? 'Metres from' : 'Reps from'], ['hi', 'to']].map(([f, t]) => `<label>${t}<input data-c="tnum" data-f="${f}" data-n="${n}" inputmode="numeric" value="${i[f]}"></label>`).join('')}</div>
         <div class="chips">${btn('tup', 'Move up', { 'data-n': n, disabled: n ? undefined : '' })}${btn('tdel', UI.sure === `t${n}` ? 'Tap again to remove' : 'Remove', { 'data-n': n })}</div></div>`).join('')}
       <label style="margin-top:12px">Add an exercise<select data-c="tadd"><option value="">Choose…</option>${exOpts()}</select></label></section>
+    <h2>Bar and plates</h2><section class="card"><label>Bar weight in kg<input data-c="bar" inputmode="decimal" value="${fmt(gear().bar)}"></label>
+      <p class="why" style="margin-top:12px">Plates your gym has, in kg</p><div class="chips">${[...new Set([25, 15, 2, 1, .5, ...E.PLATES, ...gear().plates])].sort((x, y) => y - x).map(p => btn('plate', fmt(p), { 'data-v': p, 'aria-pressed': gear().plates.includes(p) })).join('')}</div>
+      <p class="why" style="margin-top:10px">If one lift uses a different bar, set that in the lift’s own options on Train.</p></section>
     <h2>New exercise</h2><section class="card"><div class="row"><label>Name<input id="nx-name" data-form value="${esc(field('nx-name'))}"></label><label>Main muscle<select id="nx-muscle">${opts([...new Set(Object.values(P.exercises).flatMap(e => e.muscles))].sort().map(m => [m, m.replace('_', ' ')]))}</select></label></div>
       <div class="row" style="margin:8px 0"><label>Load<select id="nx-load">${opts([['machine', 'Machine or cable'], ['barbell', 'Barbell'], ['dumbbell_each', 'Dumbbells, per hand'], ['bodyweight_plus', 'Bodyweight plus']])}</select></label><label>Smallest jump in kg<input id="nx-inc" data-form inputmode="decimal" value="${esc(field('nx-inc', 2.5))}"></label></div>${btn('nxadd', 'Add to library')}</section>`;
 }
@@ -566,9 +589,11 @@ const A = {
   today: () => { goToday(); render(true); return false; },
   week: d => { const ws = weeks(), i = ws.findIndex(w => w.id === UI.week) + +d.v; if (ws[i]) UI.week = ws[i].id; UI.open = null; render(true); return false; },
   day: d => { UI.day = d.v; UI.open = null; render(true); return false; },
+  quick(d) { if (now() - (UI.quickAt ?? 0) < 700) return false; const n = session().sets.length, out = A.tick({ ...d, rir: +d.v }); if (session().sets.length > n) UI.quickAt = now(); return out; }, // a double tap must not log the next set too
+  plate(d) { const p = +d.v, l = gear().plates; if (l.length === 1 && l[0] === p) return; setGear({ plates: l.includes(p) ? l.filter(x => x !== p) : [...l, p].sort((x, y) => y - x) }); },
   tick(d) {
     const i = itemBy(d.k), n = +d.n, id = `${i.key}|${n}`, own = D.sessions[sid()], old = find(own, i.ex, i.role, n);
-    if (old) { if (now() - (UI.ticked?.[id] ?? 0) < 700) return false; const { w: _w, reps: _r, at: _a, ...was } = old; D.draft[`${sid()}|${id}`] = { w: kg(old.w), reps: String(old.reps), was }; drop(i, i.role, n); UI.open = null; return; }
+    if (old) { if (known(d.rir)) return false; if (now() - (UI.ticked?.[id] ?? 0) < 700) return false; const { w: _w, reps: _r, at: _a, ...was } = old; D.draft[`${sid()}|${id}`] = { w: kg(old.w), reps: String(old.reps), was }; drop(i, i.role, n); UI.open = null; return; }
     const wi = document.getElementById(`w|${id}`), ri = document.getElementById(`r|${id}`);
     let w = num(wi.value); const reps = num(ri.value);
     if (w === null && ex(i.ex).load.startsWith('bodyweight') && !wi.value.trim()) w = 0;
@@ -576,14 +601,14 @@ const A = {
     if (reps === null || !Number.isInteger(reps)) { flag(ri, 'Enter a whole number.'); return false; }
     if (w > 600) { flag(wi, 'That looks too heavy. Check the weight.'); return false; }
     if (reps < 1 || reps > 200) { flag(ri, 'Check the number.'); return false; }
-    record(i, n, { w, reps }); UI.ticked = { [id]: now() }; UI.open = i.unit === 'm' || known(find(session(), i.ex, i.role, n).rir) ? null : id;
+    record(i, n, { w, reps, ...(known(d.rir) ? { rir: d.rir } : {}) }); UI.active = i.key; UI.ticked = { [id]: now() }; UI.open = i.unit === 'm' || known(find(session(), i.ex, i.role, n).rir) ? null : id;
     if (!own?.done) startRest(i.role === 'top' ? 240 : i.role === 'backoff' ? 180 : i.role === 'accessory' ? 90 : 150);
   },
   more: d => { UI.more = UI.more === d.k ? null : d.k; },
   left: d => { const id = `${d.k}|${d.n}`; UI.open = UI.open === id ? null : id; },
   rir: d => { const i = itemBy(d.k), s = find(session(), i.ex, i.role, +d.n); record(i, +d.n, { rir: s?.rir === +d.v ? null : +d.v }); UI.open = null; },
   fast: d => { record(itemBy(d.k), +d.n, { fast: d.v === '1' }); },
-  copy(d) { const i = itemBy(d.k), ss = session().sets.filter(s => s.ex === i.ex && s.role === i.role).sort((a, b) => a.n - b.n), l = ss.at(-1); let n = 1; while (ss.some(s => s.n === n)) n++; record(i, n, { w: l.w, reps: l.reps, rir: l.rir }); UI.open = null; if (!session().done) startRest(i.role === 'accessory' ? 90 : 180); },
+  copy(d) { const i = itemBy(d.k), ss = session().sets.filter(s => s.ex === i.ex && s.role === i.role).sort((a, b) => a.n - b.n), l = ss.at(-1); let n = 1; while (ss.some(s => s.n === n)) n++; record(i, n, { w: l.w, reps: l.reps, rir: l.rir }); UI.open = null; UI.active = i.key; if (!session().done) startRest(i.role === 'accessory' ? 90 : 180); },
   addset(d) { const s = session(), i = itemBy(d.k); if (s.done) { const n = i.sets + (s.extra?.[d.k] ?? 0) + 1, l = s.sets.filter(x => x.ex === i.ex && x.role === i.role).at(-1); record(i, n, { w: l.w, reps: l.reps }); UI.open = `${i.key}|${n}`; } else { s.extra = { ...s.extra, [d.k]: (s.extra?.[d.k] ?? 0) + 1 }; saveSession(s); } },
   warm(d) { const i = itemBy(d.k), n = +d.n; if (find(D.sessions[sid()], i.ex, 'warmup', n)) return drop(i, 'warmup', n); const [w, reps] = i.warm[n - 1], s = session(); s.sets.push({ ex: i.ex, role: 'warmup', n, w, reps, rir: null, at: now() }); saveSession(s); },
   made: d => attempt(d, 1), miss: d => attempt(d, 0),
@@ -631,14 +656,15 @@ function attempt(d, reps) {
   const el = document.getElementById(`w|${i.key}|${n}`), w = num(el.value); if (!w) { flag(el, 'Enter the weight.'); return false; }
   record(i, n, { w, reps, rir: null, test: true }); if (reps && n < 4) startRest(240);
 }
-document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|copy|finish|made|miss|cisave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
+document.addEventListener('click', e => { const b = e.target.closest('[data-a]'); if (!b || b.disabled) return; if (/^(tick|quick|copy|finish|made|miss|cisave|foodlog|mealsave|amounts)$/.test(b.dataset.a) && typing()) { const f = document.activeElement; f.dispatchEvent(new Event('change', { bubbles: true })); f.blur(); } if (A[b.dataset.a](b.dataset) !== false) { pending = false; render(); saveSoon(); } });
 document.addEventListener('toggle', e => { const t = e.target; if (t.dataset?.blk && t.open) UI.blk = t.dataset.blk; }, true);
-document.addEventListener('focusin', e => { if (e.target.dataset?.i) e.target.select(); });
+document.addEventListener('focusin', e => { if (e.target.dataset?.i) { e.target.select(); if (e.target.dataset.k !== UI.active) { UI.active = e.target.dataset.k; soft(); } } });
 document.addEventListener('input', e => {
   const { i: f, k, n } = e.target.dataset;
   if ('form' in e.target.dataset) { UI.form[e.target.id] = e.target.value; if (e.target.dataset.part) { const m = D.nutrition.items[UI.meal ?? D.food[foodDate()]?.items[UI.entry]?.meal]; $('#ptotal').textContent = partsText(E.partsTotal(m.parts, { ...(UI.meal ? {} : D.food[foodDate()].items[UI.entry].q), ...typedParts() })); } return; }
   if (e.target.id === 'notes') { const s = session(); s.notes = e.target.value; put(`sessions/${s.id}`); return; }
   if (!f) return;
+  if (f === 'w') { const p = document.getElementById(`pl|${k}|${n}`), i = itemBy(k); if (p && i) { p.textContent = platesText(i.ex, num(e.target.value)); p.hidden = !p.textContent; } }
   const it = itemBy(k), s = it && find(D.sessions[sid()], it.ex, it.role, +n), v = num(e.target.value);
   if (s) { if (v !== null && (f === 'w' || Number.isInteger(v))) { s[f] = v; s.at = now(); saveSession(D.sessions[sid()]); } }
   else { const id = `${sid()}|${k}|${n}`; D.draft[id] = { ...D.draft[id], [f]: e.target.value }; saveSoon(); }
@@ -648,6 +674,7 @@ const C = {
   pin(el, k) { const b = weekOf(UI.week).block, t = D.plan.templates[b.template ?? b.id]?.[UI.day]?.find(i => `${i.ex}|${i.role}` === k); if (!t) return; t.pins = { ...t.pins }; const v = num(el.value); if (v === null) delete t.pins[UI.week]; else t.pins[UI.week] = v; savePlan(); },
   note(el, k) { const s = session(); s.exNotes = { ...s.exNotes, [k]: el.value.trim() }; saveSession(s); },
   notes() { return false; }, fatigue(el) { const s = session(); s.fatigue = el.checked; saveSession(s); return false; },
+  bar(el, k) { const v = num(el.value); if (v === null || v > 60) return; if (k) { const bars = { ...gear().bars, [k]: v }; if (v === gear().bar) delete bars[k]; setGear({ bars }); } else setGear({ bar: v }); },
   goal(el, k) { const v = num(el.value); if (v) { D.plan.test[k] = E.attemptsFor(v, ex(k).region); savePlan(); } },
   target(el, k) { const v = num(el.value); if (v === null && el.value.trim()) return false; if (v > (k === 'kcal' ? 15000 : 2000)) return false; setTargets({ [k]: v, ...(k === 'kcal' ? { since: today() } : {}) }); },
   volWeek(el) { UI.volWeek = el.value; }, tplBlock(el) { UI.tplBlock = el.value; }, ciDate(el) { UI.form = {}; UI.ciDate = el.value || null; }, sdate(el) { if (el.value) { const s = session(); s.date = el.value; saveSession(s); } return false; }, shift(el) { UI.shift = el.checked; return false; },

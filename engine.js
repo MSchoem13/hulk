@@ -358,3 +358,15 @@ export function intake(food, skip, target = 0) {
   for (const f of Object.values(food)) if (f.date !== skip && eaten(f).length && dayTotal(f).kcal >= (target ?? 0) / 2) { const d = toDay(f.date), wk = d - ((d + 3) % 7); (by.get(wk) ?? by.set(wk, []).get(wk)).push(dayTotal(f)); }
   return [...by].sort((a, b) => a[0] - b[0]).map(([d, v]) => ({ d, start: fromDay(d), n: v.length, ...Object.fromEntries(MACROS.map(m => [m, v.reduce((t, x) => t + x[m], 0) / v.length])) }));
 }
+
+/* ---------- Plates ---------- */
+export const PLATES = [20, 10, 5, 2.5, 1.25];
+/** The plates for each side of a bar: the fewest that make the weight exactly, biggest first. If none do, the closest load below it. Null when the weight is under the bar. */
+export function plateLoad(weight, bar = 20, plates = PLATES) {
+  const U = 8, side = Math.floor((weight - bar) / 2 * U + 1e-6); if (!(side >= 0) || side > 4000) return null;
+  const sizes = [...new Set(plates)].filter(p => p > 0 && Number.isInteger(p * U)).sort((a, b) => b - a), best = [0], from = [];
+  for (let u = 1; u <= side; u++) { best[u] = Infinity; for (const p of sizes) if (p * U <= u && best[u - p * U] + 1 < best[u]) { best[u] = best[u - p * U] + 1; from[u] = p; } }
+  let u = side; while (best[u] === Infinity) u--;
+  const total = bar + u / U * 2, out = []; while (u) { out.push(from[u]); u -= from[u] * U; }
+  return { side: out, total, exact: Math.abs(total - weight) < 1e-6 };
+}
